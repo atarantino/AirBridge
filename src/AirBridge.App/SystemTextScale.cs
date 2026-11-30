@@ -29,6 +29,9 @@ internal static class SystemTextScale
         Changed?.Invoke(null, new(previous, next));
     }
 
+    /// <summary>Widens text-bearing layouts by 40% of the text scale above 100%.</summary>
+    internal static float WidthScale(float textScale) => 1f + (Math.Clamp(textScale, 1f, 2.25f) - 1f) * 0.4f;
+
     internal static float Normalize(object? value)
     {
         var percent = value switch

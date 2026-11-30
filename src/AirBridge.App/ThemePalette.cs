@@ -33,6 +33,9 @@ public sealed record ThemePalette(
     public Color SliderFillDimmed => Color.FromArgb(IsDark ? 125 : 135, SecondaryText);
     public Color ThumbDimmed => Color.FromArgb(IsDark ? 145 : 155, Thumb);
 
+    public static AppThemeMode ParseMode(string? value, AppThemeMode fallback = AppThemeMode.System) =>
+        Enum.TryParse<AppThemeMode>(value, true, out var parsed) ? parsed : fallback;
+
     public static ThemePalette Current(AppThemeMode mode = AppThemeMode.System)
     {
         if (SystemInformation.HighContrast)

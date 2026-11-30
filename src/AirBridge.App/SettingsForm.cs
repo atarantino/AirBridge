@@ -66,7 +66,7 @@ internal sealed class SettingsForm : Form
         Text = "AirBridge Settings";
         AccessibleName = "AirBridge settings";
         AutoScaleMode = AutoScaleMode.Dpi;
-        var textWidthScale = TextWidthScale(SystemTextScale.Current);
+        var textWidthScale = SystemTextScale.WidthScale(SystemTextScale.Current);
         var textHeightScale = TextHeightScale(SystemTextScale.Current);
         ClientSize = new Size((int)Math.Ceiling(700 * textWidthScale), (int)Math.Ceiling(570 * textHeightScale));
         MinimumSize = new Size((int)Math.Ceiling(620 * textWidthScale), (int)Math.Ceiling(500 * textHeightScale));
@@ -221,7 +221,7 @@ internal sealed class SettingsForm : Form
     {
         _automaticUpdates.Checked = settings.AutomaticallyCheckForUpdates;
         _theme.Items.AddRange(["Use Windows setting", "Light", "Dark"]);
-        _theme.SelectedIndex = ParseTheme(settings.ThemeMode) switch { AppThemeMode.Light => 1, AppThemeMode.Dark => 2, _ => 0 };
+        _theme.SelectedIndex = ThemePalette.ParseMode(settings.ThemeMode) switch { AppThemeMode.Light => 1, AppThemeMode.Dark => 2, _ => 0 };
         _theme.AccessibleName = "App theme";
 
         _capture.Items.AddRange(["System audio", "Application audio"]);
@@ -737,7 +737,6 @@ internal sealed class SettingsForm : Form
     }
 
     private static int SecondsToIndex(int seconds) => seconds switch { <= 10 => 1, <= 30 => 2, <= 60 => 3, <= 120 => 4, <= 300 => 5, _ => 6 };
-    private static AppThemeMode ParseTheme(string value) => Enum.TryParse<AppThemeMode>(value, true, out var parsed) ? parsed : AppThemeMode.System;
 
     private static void ApplyColors(Control root, ThemePalette palette)
     {
@@ -822,7 +821,7 @@ internal sealed class SettingsForm : Form
 
     private void OnTextScaleChanged(object? sender, TextScaleChangedEventArgs args)
     {
-        var widthRatio = TextWidthScale(args.Current) / TextWidthScale(args.Previous);
+        var widthRatio = SystemTextScale.WidthScale(args.Current) / SystemTextScale.WidthScale(args.Previous);
         var heightRatio = TextHeightScale(args.Current) / TextHeightScale(args.Previous);
         MinimumSize = new((int)Math.Ceiling(MinimumSize.Width * widthRatio), (int)Math.Ceiling(MinimumSize.Height * heightRatio));
         ClientSize = new((int)Math.Ceiling(ClientSize.Width * widthRatio), (int)Math.Ceiling(ClientSize.Height * heightRatio));
@@ -840,7 +839,6 @@ internal sealed class SettingsForm : Form
         Size = new(Math.Min(Width, maxWidth), Math.Min(Height, maxHeight));
     }
 
-    private static float TextWidthScale(float textScale) => 1f + (Math.Clamp(textScale, 1f, 2.25f) - 1f) * 0.4f;
     private static float TextHeightScale(float textScale) => 1f + (Math.Clamp(textScale, 1f, 2.25f) - 1f) * 0.25f;
 
     [DllImport("user32.dll")]

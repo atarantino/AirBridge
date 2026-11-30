@@ -100,7 +100,7 @@ public sealed partial class MainForm : Form
         _controller.AgentPairingHandler = EnsureAgentReceiversPairedAsync;
         foreach (var id in _settings.SelectedReceiverIds) _selectedReceiverIds.Add(id);
         foreach (var pair in _settings.ReceiverVolumes) _receiverVolumes[pair.Key] = pair.Value;
-        var themeMode = previewTheme ?? ParseTheme(_settings.ThemeMode);
+        var themeMode = previewTheme ?? ThemePalette.ParseMode(_settings.ThemeMode);
         _palette = ThemePalette.Current(themeMode);
         _trayFlyout = new(themeMode);
         if (_fixture is not null) _trayFlyout.AutoHide = false;
@@ -1304,7 +1304,7 @@ public sealed partial class MainForm : Form
         RefreshGroups();
         _sourceMode.SelectedIndex = _settings.DefaultCaptureMode == CaptureMode.ProcessTreeInclude ? 1 : 0;
 
-        var themeMode = ParseTheme(_settings.ThemeMode);
+        var themeMode = ThemePalette.ParseMode(_settings.ThemeMode);
         _palette = ThemePalette.Current(themeMode);
         _trayFlyout.SetThemeMode(themeMode);
         ApplyTheme();
@@ -1437,7 +1437,6 @@ public sealed partial class MainForm : Form
 
     private static string FormatDuration(TimeSpan duration) => duration.TotalHours >= 1 ? duration.ToString(@"h\:mm\:ss") : duration.ToString(@"m\:ss");
     private static string TruncateTooltip(string text) => text.Length <= 63 ? text : text[..60] + "…";
-    private static AppThemeMode ParseTheme(string value) => Enum.TryParse<AppThemeMode>(value, true, out var parsed) ? parsed : AppThemeMode.System;
 
     private void ApplyThemedControls(Control root)
     {
