@@ -40,7 +40,7 @@ public sealed class TrayFlyoutForm : Form
                  ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         _themeMode = themeMode;
         _palette = ThemePalette.Current(themeMode);
-        var textWidthScale = TextWidthScale(SystemTextScale.Current);
+        var textWidthScale = SystemTextScale.WidthScale(SystemTextScale.Current);
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size((int)Math.Ceiling(420 * textWidthScale), 206);
         MinimumSize = new Size((int)Math.Ceiling(380 * textWidthScale), 206);
@@ -360,7 +360,7 @@ public sealed class TrayFlyoutForm : Form
 
     private void OnTextScaleChanged(object? sender, TextScaleChangedEventArgs args)
     {
-        var widthRatio = TextWidthScale(args.Current) / TextWidthScale(args.Previous);
+        var widthRatio = SystemTextScale.WidthScale(args.Current) / SystemTextScale.WidthScale(args.Previous);
         MinimumSize = new((int)Math.Ceiling(MinimumSize.Width * widthRatio), MinimumSize.Height);
         MaximumSize = new((int)Math.Ceiling(MaximumSize.Width * widthRatio), MaximumSize.Height);
         ClientSize = new((int)Math.Ceiling(ClientSize.Width * widthRatio), ClientSize.Height);
@@ -385,7 +385,6 @@ public sealed class TrayFlyoutForm : Form
         if (ClientSize.Width < minimumWidth) ClientSize = new(minimumWidth, ClientSize.Height);
     }
 
-    private static float TextWidthScale(float textScale) => 1f + (Math.Min(2.25f, Math.Max(1f, textScale)) - 1f) * 0.4f;
 
     public void UpdateGroups(string? selectedName, int count)
     {

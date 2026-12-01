@@ -41,7 +41,7 @@ internal static class Program
         if (args.Length >= 2 && args[0] == "--snapshot")
         {
             var path = args[1];
-            var theme = args.Length >= 3 && Enum.TryParse<AppThemeMode>(args[2], true, out var parsedTheme) ? parsedTheme : AppThemeMode.System;
+            var theme = ThemePalette.ParseMode(args.ElementAtOrDefault(2));
             var scale = args.Length >= 4 && float.TryParse(args[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedScale)
                 ? Math.Clamp(parsedScale, 1f, 2f) : 1f;
             var streaming = args.Length < 5 || !args[4].Equals("idle", StringComparison.OrdinalIgnoreCase);
@@ -88,7 +88,7 @@ internal static class Program
         if (args.Length >= 2 && args[0] == "--snapshot-settings")
         {
             var settingsPath = args[1];
-            var theme = args.Length >= 3 && Enum.TryParse<AppThemeMode>(args[2], true, out var parsedTheme) ? parsedTheme : AppThemeMode.System;
+            var theme = ThemePalette.ParseMode(args.ElementAtOrDefault(2));
             var now = DateTimeOffset.UtcNow;
             var previewReceivers = new[]
             {
@@ -122,7 +122,7 @@ internal static class Program
         if (args.Length >= 2 && args[0] == "--snapshot-hud")
         {
             var hudPath = args[1];
-            var theme = args.Length >= 3 && Enum.TryParse<AppThemeMode>(args[2], true, out var parsedTheme) ? parsedTheme : AppThemeMode.Dark;
+            var theme = ThemePalette.ParseMode(args.ElementAtOrDefault(2), AppThemeMode.Dark);
             using var hud = new VoiceHudForm(ThemePalette.Current(theme));
             hud.SetInitialPosition(null, null);
             if (args.Length >= 4 && args[3].Equals("pairing", StringComparison.OrdinalIgnoreCase))
@@ -145,7 +145,7 @@ internal static class Program
         if (args.Length >= 2 && args[0] == "--snapshot-activity")
         {
             var activityPath = args[1];
-            var theme = args.Length >= 3 && Enum.TryParse<AppThemeMode>(args[2], true, out var parsedTheme) ? parsedTheme : AppThemeMode.Dark;
+            var theme = ThemePalette.ParseMode(args.ElementAtOrDefault(2), AppThemeMode.Dark);
             var store = new AgentActivityStore();
             var now = DateTimeOffset.Now;
             store.Publish(new(now, AirBridge.Core.AgentActivityKind.Transcription, "Audio transcription", "gpt-4o-transcribe · 84 KB in memory", "Audio is never logged."));
