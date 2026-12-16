@@ -50,6 +50,10 @@ public sealed class ReceiverRowControl : UserControl
     private bool _hovered;
     private float _hoverAlpha;
     private int _equalizerFrame;
+    // Area the last paint drew animated content into (equalizer bars or the
+    // pending spinner). Animation frames repaint only this area, not the row.
+    private Rectangle _animationBounds;
+    internal Rectangle AnimationBounds => _animationBounds;
     private int _heightFrame;
     private int _heightStart;
     private int _heightTarget;
@@ -105,7 +109,7 @@ public sealed class ReceiverRowControl : UserControl
             if (_receiver is not null) SleepRequested?.Invoke(this, new(_receiver.Id));
         };
         _hoverTimer.Tick += (_, _) => AnimateHover();
-        _equalizerTimer.Tick += (_, _) => { _equalizerFrame = (_equalizerFrame + 1) % 6; Invalidate(); };
+        _equalizerTimer.Tick += (_, _) => AdvanceAnimationFrame();
         _heightTimer.Tick += (_, _) => AnimateHeight();
         ApplyTheme(_palette);
     }
@@ -342,9 +346,19 @@ public sealed class ReceiverRowControl : UserControl
         e.Graphics.DrawPath(border, path);
     }
 
+    private void AdvanceAnimationFrame()
+    {
+        _equalizerFrame = (_equalizerFrame + 1) % 6;
+        if (!_animationBounds.IsEmpty) Invalidate(_animationBounds);
+    }
+
+    private void AddAnimationBounds(Rectangle area) =>
+        _animationBounds = _animationBounds.IsEmpty ? area : Rectangle.Union(_animationBounds, area);
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
+        _animationBounds = Rectangle.Empty;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         if (_compact)
         {
@@ -448,6 +462,7 @@ public sealed class ReceiverRowControl : UserControl
         {
             using var spinner = new Pen(_palette.Accent, Math.Max(1.5f, 2f * DeviceDpi / 96f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             graphics.DrawArc(spinner, Rectangle.Inflate(bounds, -2, -2), _equalizerFrame * 60, 235);
+            AddAnimationBounds(Rectangle.Inflate(bounds, 1, 1));
             return;
         }
 
@@ -672,6 +687,7 @@ public sealed class ReceiverRowControl : UserControl
         var heights = new[] { 2 + (_equalizerFrame % 3), 4 - (_equalizerFrame % 3), 2 + ((_equalizerFrame + 1) % 3) };
         using var brush = new SolidBrush(_palette.Accent);
         for (var i = 0; i < 3; i++) graphics.FillRectangle(brush, x + i * unit * 2, y + unit * (4 - heights[i]), unit, unit * heights[i]);
+        AddAnimationBounds(new Rectangle(x - 1, y - 1, unit * 5 + 2, unit * 4 + 2));
     }
 
     private static string StatusText(StreamState state) => state switch
