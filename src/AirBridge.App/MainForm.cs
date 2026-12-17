@@ -58,6 +58,7 @@ public sealed partial class MainForm : Form
     private ActivityInspectorForm? _activityInspector;
     private Icon? _ownedTrayIcon;
     private StreamState? _trayIconState;
+    private bool? _lastDashboardStreamActive;
     private bool _allowClose;
     private bool _shutdownStarted;
     private bool _shutdownCompleted;
@@ -155,7 +156,8 @@ public sealed partial class MainForm : Form
         _controller.TelemetryEvent += (_, message) => SafeBeginInvoke(() => AppendConversation("Timing", message));
         _activityStore.ActivityPublished += OnAgentActivityPublished;
         _timer.Tick += (_, _) => UpdateTelemetry();
-        _timer.Start();
+        VisibleChanged += (_, _) => { if (_previewMode) return; if (Visible) UpdateTelemetry(); else UpdateTelemetryTimerState(); };
+        _trayFlyout.VisibleChanged += (_, _) => { if (_previewMode) return; if (_trayFlyout.Visible) UpdateTelemetry(); else UpdateTelemetryTimerState(); };
         _hotkeyPollTimer.Tick += (_, _) => PollHotkeyGesture();
         _tray.MouseClick += (_, args) => { if (args.Button == MouseButtons.Left) ToggleTrayFlyout(); };
         _trayMenu.Opening += (_, _) => RebuildTrayMenu();
@@ -750,60 +752,108 @@ public sealed partial class MainForm : Form
     {
         if (IsDisposed) return;
         var route = _controller.Coordinator.Route;
-        var health = _controller.Coordinator.Health();
         var active = route.StreamId is not null;
-        var activeSpeakerCount = _controller.ReceiverPlayback.Count(item => item.State is not StreamState.Idle and not StreamState.Failed);
-        _state.Text = !active
-            ? "Ready to stream"
-            : _controller.IsResumingFromStandby
-                ? $"Resuming to {Math.Max(1, activeSpeakerCount)} speaker{(activeSpeakerCount == 1 ? "" : "s")} · 44.1 kHz"
-                : $"{route.State} to {Math.Max(1, activeSpeakerCount)} speaker{(activeSpeakerCount == 1 ? "" : "s")} · 44.1 kHz";
-        _state.ForeColor = _palette.StateColor(route.State);
-        _state.BackColor = _palette.Window;
-        _routeMetric = route.StreamId is null ? "Route: Idle" : $"Route: {route.ReceiverName}";
-        _durationMetric = route.StartedUtc is { } started ? $"Time: {FormatDuration(DateTimeOffset.UtcNow - started)}" : "Time: —";
-        _latencyMetric = _controller.LastGroupAlignment is { } aligned
-            ? $"Align: {string.Join(" · ", aligned.Measurements.Select(item => $"{item.ReceiverName} {item.MedianMilliseconds}ms → +{aligned.ProposedTrimMilliseconds[item.ReceiverId]}ms"))}"
-            : _controller.LastAcousticDelay is { } measured ? $"Delay: {measured.MedianMilliseconds}ms" : $"Delay: ≈{_settings.EstimatedAudioDelayMilliseconds}ms";
-        _buffer.Text = $"Health · {health.Buffer.FillPercent}% buffer · {health.Buffer.Underruns} underruns · {health.Buffer.Overruns} overruns · {health.Buffer.StarvedWhileActivePaddingMilliseconds} ms starved";
         var playback = _controller.ReceiverPlayback;
-        _speakersMetric = playback.Count == 0 ? "Speakers: 0" : $"Speakers: {playback.Count(item => item.State == StreamState.Streaming)}/{playback.Count}";
-        UpdateMetricsSummary();
-        _recommendation.Text = route.State switch
-        {
-            StreamState.Degraded => "Recommended: open the affected speaker row and retry it; healthy speakers will keep playing.",
-            StreamState.Failed => "Recommended: refresh discovery, confirm the network is Private, then retry the receiver.",
-            StreamState.Streaming when health.Buffer.StarvedWhileActivePaddingBytes > 0 => "Recommended: use Analyze stream; the active producer has starved the receiver buffer.",
-            StreamState.Streaming => "All selected speakers are healthy.",
-            StreamState.Standby => "Standby — capture stays ready and streaming will resume at the live edge when audio returns.",
-            _ => "Select one or more speakers, then start system audio or an application."
-        };
+        var dashboardVisible = Visible || _previewMode;
+        var flyoutVisible = _trayFlyout.Visible;
 
-        foreach (var receiver in _controller.Receivers)
+        if (dashboardVisible)
         {
-            var value = playback.FirstOrDefault(item => item.Receiver.Id == receiver.Id);
-            var state = value?.State ?? StreamState.Idle;
-            var volume = value?.Volume ?? (_receiverVolumes.TryGetValue(receiver.Id, out var saved) ? saved : 30);
-            var trim = value?.AlignmentTrimMilliseconds ?? _controller.GetReceiverAlignmentTrim(receiver.Id);
-            if (_receiverRows.TryGetValue(receiver.Id, out var row)) { row.SetPlaybackState(state, value?.LastError); row.SetDashboardStreamActive(active); row.SetVolume(volume); row.SetAlignmentTrim(trim); }
-            _trayFlyout.UpdateReceiver(receiver.Id, state, volume, _selectedReceiverIds.Contains(receiver.Id), value?.LastError, trim);
-        }
-        var traySource = route.Mode == CaptureMode.ProcessTreeInclude ? "Application audio" : "System audio";
-        var trayDuration = route.StartedUtc is { } trayStarted ? $" · {FormatDuration(DateTimeOffset.UtcNow - trayStarted)}" : string.Empty;
-        var traySpeakerCount = $"{playback.Count} speaker{(playback.Count == 1 ? "" : "s")}";
-        var traySummary = route.StreamId is null
-            ? "Not streaming"
-            : route.State == StreamState.Standby
-                ? $"Standby · {traySpeakerCount} will auto-resume{trayDuration}"
+            var health = _controller.Coordinator.Health();
+            var activeSpeakerCount = 0;
+            var streamingSpeakerCount = 0;
+            foreach (var item in playback)
+            {
+                if (item.State is not StreamState.Idle and not StreamState.Failed) activeSpeakerCount++;
+                if (item.State == StreamState.Streaming) streamingSpeakerCount++;
+            }
+            var stateText = !active
+                ? "Ready to stream"
                 : _controller.IsResumingFromStandby
-                    ? $"Resuming {traySpeakerCount} at the live edge{trayDuration}"
-                    : route.State == StreamState.Failed
-                        ? $"Connection failed · {traySpeakerCount}{trayDuration}"
-                        : $"{route.State} to {traySpeakerCount}{trayDuration}";
-        _trayFlyout.UpdateStatus(route.State, traySummary, route.StreamId is null ? traySource : string.Empty);
-        _tray.Text = route.StreamId is null ? "AirBridge — idle" : TruncateTooltip($"AirBridge — {route.State} · {route.ReceiverName}");
+                    ? $"Resuming to {Math.Max(1, activeSpeakerCount)} speaker{(activeSpeakerCount == 1 ? "" : "s")} · 44.1 kHz"
+                    : $"{route.State} to {Math.Max(1, activeSpeakerCount)} speaker{(activeSpeakerCount == 1 ? "" : "s")} · 44.1 kHz";
+            if (_state.Text != stateText) _state.Text = stateText;
+            var stateColor = _palette.StateColor(route.State);
+            if (_state.ForeColor != stateColor) _state.ForeColor = stateColor;
+            if (_state.BackColor != _palette.Window) _state.BackColor = _palette.Window;
+            _routeMetric = route.StreamId is null ? "Route: Idle" : $"Route: {route.ReceiverName}";
+            _durationMetric = route.StartedUtc is { } started ? $"Time: {FormatDuration(DateTimeOffset.UtcNow - started)}" : "Time: —";
+            _latencyMetric = _controller.LastGroupAlignment is { } aligned
+                ? $"Align: {string.Join(" · ", aligned.Measurements.Select(item => $"{item.ReceiverName} {item.MedianMilliseconds}ms → +{aligned.ProposedTrimMilliseconds[item.ReceiverId]}ms"))}"
+                : _controller.LastAcousticDelay is { } measured ? $"Delay: {measured.MedianMilliseconds}ms" : $"Delay: ≈{_settings.EstimatedAudioDelayMilliseconds}ms";
+            var bufferText = $"Health · {health.Buffer.FillPercent}% buffer · {health.Buffer.Underruns} underruns · {health.Buffer.Overruns} overruns · {health.Buffer.StarvedWhileActivePaddingMilliseconds} ms starved";
+            if (_buffer.Text != bufferText) _buffer.Text = bufferText;
+            _speakersMetric = playback.Count == 0 ? "Speakers: 0" : $"Speakers: {streamingSpeakerCount}/{playback.Count}";
+            UpdateMetricsSummary();
+            var recommendationText = route.State switch
+            {
+                StreamState.Degraded => "Recommended: open the affected speaker row and retry it; healthy speakers will keep playing.",
+                StreamState.Failed => "Recommended: refresh discovery, confirm the network is Private, then retry the receiver.",
+                StreamState.Streaming when health.Buffer.StarvedWhileActivePaddingBytes > 0 => "Recommended: use Analyze stream; the active producer has starved the receiver buffer.",
+                StreamState.Streaming => "All selected speakers are healthy.",
+                StreamState.Standby => "Standby — capture stays ready and streaming will resume at the live edge when audio returns.",
+                _ => "Select one or more speakers, then start system audio or an application."
+            };
+            if (_recommendation.Text != recommendationText) _recommendation.Text = recommendationText;
+        }
+
+        if (dashboardVisible || flyoutVisible)
+        {
+            foreach (var receiver in _controller.Receivers)
+            {
+                ReceiverPlaybackInfo? value = null;
+                for (var i = 0; i < playback.Count; i++)
+                {
+                    if (string.Equals(playback[i].Receiver.Id, receiver.Id, StringComparison.Ordinal))
+                    {
+                        value = playback[i];
+                        break;
+                    }
+                }
+                var state = value?.State ?? StreamState.Idle;
+                var volume = value?.Volume ?? (_receiverVolumes.TryGetValue(receiver.Id, out var saved) ? saved : 30);
+                var trim = value?.AlignmentTrimMilliseconds ?? _controller.GetReceiverAlignmentTrim(receiver.Id);
+                if (dashboardVisible && _receiverRows.TryGetValue(receiver.Id, out var row))
+                {
+                    row.SetPlaybackState(state, value?.LastError);
+                    row.SetDashboardStreamActive(active);
+                    row.SetVolume(volume);
+                    row.SetAlignmentTrim(trim);
+                }
+                if (flyoutVisible)
+                    _trayFlyout.UpdateReceiver(receiver.Id, state, volume, _selectedReceiverIds.Contains(receiver.Id), value?.LastError, trim);
+            }
+        }
+
+        if (flyoutVisible)
+        {
+            var traySource = route.Mode == CaptureMode.ProcessTreeInclude ? "Application audio" : "System audio";
+            var trayDuration = route.StartedUtc is { } trayStarted ? $" · {FormatDuration(DateTimeOffset.UtcNow - trayStarted)}" : string.Empty;
+            var traySpeakerCount = $"{playback.Count} speaker{(playback.Count == 1 ? "" : "s")}";
+            var traySummary = route.StreamId is null
+                ? "Not streaming"
+                : route.State == StreamState.Standby
+                    ? $"Standby · {traySpeakerCount} will auto-resume{trayDuration}"
+                    : _controller.IsResumingFromStandby
+                        ? $"Resuming {traySpeakerCount} at the live edge{trayDuration}"
+                        : route.State == StreamState.Failed
+                            ? $"Connection failed · {traySpeakerCount}{trayDuration}"
+                            : $"{route.State} to {traySpeakerCount}{trayDuration}";
+            _trayFlyout.UpdateStatus(route.State, traySummary, route.StreamId is null ? traySource : string.Empty);
+        }
+
+        var nextTrayText = route.StreamId is null ? "AirBridge — idle" : TruncateTooltip($"AirBridge — {route.State} · {route.ReceiverName}");
+        if (_tray.Text != nextTrayText) _tray.Text = nextTrayText;
         ReplaceTrayIcon(route.State);
-        UpdateDashboardPresentation(active);
+        if (dashboardVisible) UpdateDashboardPresentation(active);
+        UpdateTelemetryTimerState();
+    }
+
+    private void UpdateTelemetryTimerState()
+    {
+        if (IsDisposed || _shutdownStarted || _previewMode) return;
+        var shouldRun = _controller.Coordinator.Route.StreamId is not null && (Visible || _trayFlyout.Visible);
+        if (_timer.Enabled != shouldRun) _timer.Enabled = shouldRun;
     }
 
     private async Task<string?> AskAsync(string text, CancellationToken cancellationToken = default)
@@ -1411,8 +1461,12 @@ public sealed partial class MainForm : Form
 
     private void UpdateMetricsSummary()
     {
-        _metricsSummary.Text = string.Join("   ·   ", _routeMetric, _durationMetric, "Format: 44.1k", _latencyMetric, _speakersMetric);
-        _metricsSummary.AccessibleDescription = _metricsSummary.Text;
+        var summary = string.Join("   ·   ", _routeMetric, _durationMetric, "Format: 44.1k", _latencyMetric, _speakersMetric);
+        if (_metricsSummary.Text != summary)
+        {
+            _metricsSummary.Text = summary;
+            _metricsSummary.AccessibleDescription = summary;
+        }
     }
 
     private bool IsDashboardStreamActive => _previewMode ? _previewStreamActive : _controller.Coordinator.Route.StreamId is not null;
@@ -1422,16 +1476,25 @@ public sealed partial class MainForm : Form
         var selectedCount = _receiverRows.Count == 0
             ? _selectedReceiverIds.Count
             : _receiverRows.Count(pair => _selectedReceiverIds.Contains(pair.Key));
-        _startButton.Text = selectedCount == 0
+        var startText = selectedCount == 0
             ? "Select a speaker"
             : $"Stream to {selectedCount} speaker{(selectedCount == 1 ? "" : "s")}";
-        _startButton.AccessibleName = _startButton.Text;
-        _startButton.Enabled = selectedCount > 0 && !streamActive;
-        _startButton.Visible = !streamActive;
-        _stopButton.Visible = streamActive;
-        if (_telemetryDetails is not null) _telemetryDetails.Visible = streamActive;
-        _idleTelemetryHint.Visible = !streamActive;
-        if (streamActive) _telemetryDetails?.BringToFront(); else _idleTelemetryHint.BringToFront();
+        if (_startButton.Text != startText)
+        {
+            _startButton.Text = startText;
+            _startButton.AccessibleName = startText;
+        }
+        var startEnabled = selectedCount > 0 && !streamActive;
+        if (_startButton.Enabled != startEnabled) _startButton.Enabled = startEnabled;
+        if (_lastDashboardStreamActive != streamActive)
+        {
+            _lastDashboardStreamActive = streamActive;
+            _startButton.Visible = !streamActive;
+            _stopButton.Visible = streamActive;
+            if (_telemetryDetails is not null) _telemetryDetails.Visible = streamActive;
+            _idleTelemetryHint.Visible = !streamActive;
+            if (streamActive) _telemetryDetails?.BringToFront(); else _idleTelemetryHint.BringToFront();
+        }
         foreach (var row in _receiverRows.Values) row.SetDashboardStreamActive(streamActive);
     }
 

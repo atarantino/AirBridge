@@ -30,6 +30,9 @@ public sealed class TrayFlyoutForm : Form
     private readonly ColumnStyle _toggleColumn = new(SizeType.Absolute, 98);
     private ThemePalette _palette;
     private StreamState _streamState;
+    private bool _statusInitialized;
+    private string? _lastStatusSummary;
+    private string? _lastStatusSource;
     private Rectangle? _trayWorkingArea;
     private bool _receiverLoadingActive;
     private bool _receiverRowsPending;
@@ -249,12 +252,21 @@ public sealed class TrayFlyoutForm : Form
 
     public void UpdateStatus(StreamState state, string summary, string source)
     {
+        if (_statusInitialized && state == _streamState && summary == _lastStatusSummary && source == _lastStatusSource)
+            return;
+        _statusInitialized = true;
         _streamState = state;
-        _status.Text = IsGlobalStreamActive || string.IsNullOrWhiteSpace(source) ? summary : $"{summary} · {source}";
-        _status.ForeColor = _palette.StateColor(state);
-        _status.AccessibleDescription = $"{state}: {_status.Text}";
-        _toggle.Text = state is StreamState.Idle or StreamState.Failed ? "Start" : "Stop";
-        _toggle.AccessibleName = state is StreamState.Idle or StreamState.Failed ? "Start selected speakers" : "Stop all speakers";
+        _lastStatusSummary = summary;
+        _lastStatusSource = source;
+        var text = IsGlobalStreamActive || string.IsNullOrWhiteSpace(source) ? summary : $"{summary} · {source}";
+        if (_status.Text != text) _status.Text = text;
+        var color = _palette.StateColor(state);
+        if (_status.ForeColor != color) _status.ForeColor = color;
+        _status.AccessibleDescription = $"{state}: {text}";
+        var idleOrFailed = state is StreamState.Idle or StreamState.Failed;
+        var toggleText = idleOrFailed ? "Start" : "Stop";
+        if (_toggle.Text != toggleText) _toggle.Text = toggleText;
+        _toggle.AccessibleName = idleOrFailed ? "Start selected speakers" : "Stop all speakers";
         foreach (var row in _rows.Values) row.SetCompactStreamActive(IsGlobalStreamActive);
     }
 
