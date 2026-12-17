@@ -27,6 +27,7 @@ public sealed class SharedAudioPump : IAsyncDisposable
     public const int BlockMilliseconds = 20;
     public const int BlockBytes = SampleRate * Channels * BytesPerSample * BlockMilliseconds / 1000;
     public const int CorrectionDebtResyncMilliseconds = 250;
+    private static readonly byte[] SilenceBlock = new byte[BlockBytes];
 
     private sealed class Leg(string receiverId, BoundedPcmBuffer buffer, IAudioPipeEndpoint endpoint)
     {
@@ -43,6 +44,7 @@ public sealed class SharedAudioPump : IAsyncDisposable
         public int CorrectionDebtBytes { get; set; }
         // One block per leg, rewritten every tick. Iterations never overlap.
         public byte[] Block { get; } = new byte[BlockBytes];
+        public bool WriteSilence { get; set; }
     }
 
     private readonly object _gate = new();
@@ -55,6 +57,7 @@ public sealed class SharedAudioPump : IAsyncDisposable
     private readonly SemaphoreSlim _workAvailable = new(0, 1);
     // Reused by every iteration; _iterationGate keeps iterations serial.
     private readonly List<Leg> _writes = [];
+    private readonly byte[] _monitorBlock = new byte[BlockBytes];
     private CancellationTokenSource? _cancellation;
     private Task? _pumpTask;
     private HashSet<string> _gateReceiverIds = new(StringComparer.Ordinal);
@@ -198,9 +201,8 @@ public sealed class SharedAudioPump : IAsyncDisposable
         bool? containsSignal = null;
         if (_monitorBuffer is not null)
         {
-            Span<byte> monitorBlock = stackalloc byte[BlockBytes];
-            var read = _monitorBuffer.Read(monitorBlock, padWithSilence: false);
-            containsSignal = read > 0 && PcmSignalDetector.ContainsSignal(monitorBlock[..read]);
+            var read = _monitorBuffer.Read(_monitorBlock, padWithSilence: false);
+            containsSignal = read > 0 && PcmSignalDetector.ContainsSignal(_monitorBlock.AsSpan(0, read));
         }
         var writes = _writes;
         writes.Clear();
@@ -255,16 +257,22 @@ public sealed class SharedAudioPump : IAsyncDisposable
                 }
                 if (drainingReadyGate) continue;
                 if (!leg.Endpoint.IsConnected) continue;
-                // FillLiveBlock leaves inserted silence untouched, so start from zeros.
-                leg.Block.AsSpan().Clear();
-                if (leg.Live) FillLiveBlock(leg, leg.Block);
+                if (leg.Live)
+                {
+                    leg.WriteSilence = false;
+                    FillLiveBlock(leg, leg.Block);
+                }
+                else
+                {
+                    leg.WriteSilence = true;
+                }
                 writes.Add(leg);
             }
 
             if (NeedsGroupResync())
             {
                 ResyncGroupCore();
-                foreach (var leg in writes) leg.Block.AsSpan().Clear();
+                foreach (var leg in writes) leg.WriteSilence = true;
             }
         }
 
@@ -272,7 +280,7 @@ public sealed class SharedAudioPump : IAsyncDisposable
         if (timedOut is not null) GateTimedOut?.Invoke(this, timedOut);
         foreach (var leg in writes)
         {
-            var block = leg.Block;
+            var block = leg.WriteSilence ? SilenceBlock : leg.Block;
             var result = leg.Endpoint.Write(block);
             if (result != AudioPipeWriteResult.Dropped) continue;
             lock (_gate)
@@ -326,23 +334,24 @@ public sealed class SharedAudioPump : IAsyncDisposable
             return;
         }
 
-        Span<byte> discard = stackalloc byte[BlockBytes];
-        while (leg.PendingDropBytes > 0)
+        if (leg.PendingDropBytes > 0)
         {
-            var discardLength = Math.Min(discard.Length, leg.PendingDropBytes);
             var nonCorrectionBytes = leg.PendingDropBytes - Math.Max(0, -leg.CorrectionDebtBytes);
-            var discarded = leg.Buffer.Read(discard[..discardLength], padWithSilence: false);
+            var discarded = leg.Buffer.Discard(leg.PendingDropBytes);
             leg.PendingDropBytes -= discarded;
             var correctionBytes = Math.Max(0, discarded - nonCorrectionBytes);
             if (leg.CorrectionDebtBytes < 0) leg.CorrectionDebtBytes = Math.Min(0, leg.CorrectionDebtBytes + correctionBytes);
-            if (discarded < discardLength) break;
         }
 
         var silence = Math.Min(block.Length, leg.PendingInsertBytes);
-        var nonCorrectionSilence = leg.PendingInsertBytes - Math.Max(0, leg.CorrectionDebtBytes);
-        leg.PendingInsertBytes -= silence;
-        var correctionSilence = Math.Max(0, silence - nonCorrectionSilence);
-        if (leg.CorrectionDebtBytes > 0) leg.CorrectionDebtBytes = Math.Max(0, leg.CorrectionDebtBytes - correctionSilence);
+        if (silence > 0)
+        {
+            block[..silence].Clear();
+            var nonCorrectionSilence = leg.PendingInsertBytes - Math.Max(0, leg.CorrectionDebtBytes);
+            leg.PendingInsertBytes -= silence;
+            var correctionSilence = Math.Max(0, silence - nonCorrectionSilence);
+            if (leg.CorrectionDebtBytes > 0) leg.CorrectionDebtBytes = Math.Max(0, leg.CorrectionDebtBytes - correctionSilence);
+        }
         if (silence < block.Length)
         {
             leg.Buffer.Read(block[silence..], padWithSilence: true, out var paddedBytes, out var producerActive);

@@ -107,6 +107,20 @@ public sealed class BoundedPcmBuffer : IPcmSink
         }
     }
 
+    /// <summary>Consumes and drops up to <paramref name="maxBytes"/> without copying them out.</summary>
+    public int Discard(int maxBytes)
+    {
+        if (maxBytes <= 0) return 0;
+        lock (_gate)
+        {
+            var discarded = Math.Min(maxBytes, _count);
+            _read = (_read + discarded) % _buffer.Length;
+            _count -= discarded;
+            _readTotal += discarded;
+            return discarded;
+        }
+    }
+
     /// <summary>Drops queued history while retaining at most the newest requested bytes.</summary>
     public void DiscardToLiveEdge(int maximumBytesToKeep)
     {
