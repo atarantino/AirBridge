@@ -108,6 +108,84 @@ public sealed class PcmNormalizerTests
         Assert.InRange(allocated, 0, 1024);
     }
 
+    [Theory]
+    [InlineData(44100, 2)]
+    [InlineData(48000, 2)]
+    [InlineData(48000, 1)]
+    [InlineData(48000, 6)]
+    [InlineData(96000, 8)]
+    [InlineData(22050, 2)]
+    public void MatchesScalarReferenceAcrossRatesChannelsAndPacketBoundaries(int rate, int channels)
+    {
+        var normalizer = new PcmNormalizer(rate, channels);
+        var rng = new Random(90210 + rate + channels);
+        double sourcePosition = 0;
+        var hasPrevious = false;
+        var prevL = 0f;
+        var prevR = 0f;
+
+        foreach (var frames in new[] { 1, 7, 16, 17, 33, 480, 0, 960, 15, 882 })
+        {
+            var input = new float[frames * channels];
+            for (var i = 0; i < input.Length; i++)
+                input[i] = (float)(rng.NextDouble() * 2.4 - 1.2); // exercises clipping and rounding
+
+            var actual = normalizer.ConvertFloat32(MemoryMarshal.AsBytes(input.AsSpan())).ToArray();
+            var expected = ReferenceConvert(input, rate, channels, ref sourcePosition, ref hasPrevious, ref prevL, ref prevR);
+            Assert.Equal(expected, actual);
+        }
+
+        static byte[] ReferenceConvert(float[] samples, int inputRate, int ch, ref double position, ref bool hasPrev, ref float pL, ref float pR)
+        {
+            var frames = samples.Length / ch;
+            if (frames == 0) return [];
+            var offset = hasPrev ? 1 : 0;
+            var stereo = new float[(frames + offset) * 2];
+            if (hasPrev) { stereo[0] = pL; stereo[1] = pR; }
+            for (var f = 0; f < frames; f++)
+            {
+                var start = f * ch;
+                float l, r;
+                if (ch == 1) { l = samples[start]; r = samples[start]; }
+                else if (ch == 2) { l = samples[start]; r = samples[start + 1]; }
+                else
+                {
+                    l = samples[start];
+                    r = samples[start + 1];
+                    if (ch > 2) { l += samples[start + 2] * .707f; r += samples[start + 2] * .707f; }
+                    if (ch > 4) l += samples[start + 4] * .5f;
+                    if (ch > 5) r += samples[start + 5] * .5f;
+                    l /= 2f;
+                    r /= 2f;
+                }
+                stereo[(f + offset) * 2] = l;
+                stereo[(f + offset) * 2 + 1] = r;
+            }
+            pL = stereo[^2];
+            pR = stereo[^1];
+            hasPrev = true;
+
+            var totalFrames = frames + offset;
+            var step = inputRate / 44100d;
+            var outShorts = new List<short>();
+            while (position + 1 < totalFrames)
+            {
+                var idx = (int)position;
+                var frac = (float)(position - idx);
+                for (var c = 0; c < 2; c++)
+                {
+                    var a = stereo[idx * 2 + c];
+                    var b = stereo[(idx + 1) * 2 + c];
+                    var v = a + ((b - a) * frac);
+                    outShorts.Add((short)Math.Round(Math.Clamp(v, -1f, 1f) * (v < 0 ? 32768f : 32767f)));
+                }
+                position += step;
+            }
+            position -= totalFrames - 1;
+            return MemoryMarshal.AsBytes(outShorts.ToArray().AsSpan()).ToArray();
+        }
+    }
+
     [HardwareFact]
     [Trait("Category", "Hardware")]
     public async Task WindowsLoopbackExposesSupportedNativeFormat()
