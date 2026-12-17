@@ -109,4 +109,36 @@ public sealed class ReceiverRowControlTests
     {
         Assert.False(ReceiverRowControl.IsCompactPlaybackHighlighted(streamActive, state));
     }
+
+    [Theory]
+    [InlineData(true, StreamState.Streaming)]
+    [InlineData(false, StreamState.Streaming)]
+    [InlineData(true, StreamState.Connecting)]
+    public void AnimationFramesRepaintOnlyTheAnimatedArea(bool compact, StreamState state)
+    {
+        using var row = new ReceiverRowControl();
+        if (compact) row.UseCompactLayout();
+        row.Bind(new ReceiverInfo("speaker-a", "Speaker A", "local", false, DateTimeOffset.UtcNow), selected: true, state: state);
+        row.SetBounds(0, 0, 440, compact ? 44 : 72);
+
+        PaintRow(row);
+        var area = row.AnimationBounds;
+        Assert.False(area.IsEmpty);
+        Assert.True(row.ClientRectangle.Contains(area));
+        Assert.True(area.Width * area.Height * 10 < row.Width * row.Height);
+
+        row.SetPlaybackState(StreamState.Idle);
+        PaintRow(row);
+        Assert.True(row.AnimationBounds.IsEmpty);
+    }
+
+    private static void PaintRow(ReceiverRowControl row)
+    {
+        using var bitmap = new System.Drawing.Bitmap(row.Width, row.Height);
+        using var graphics = System.Drawing.Graphics.FromImage(bitmap);
+        using var args = new PaintEventArgs(graphics, row.ClientRectangle);
+        typeof(ReceiverRowControl)
+            .GetMethod("OnPaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(row, [args]);
+    }
 }
