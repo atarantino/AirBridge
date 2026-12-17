@@ -100,4 +100,21 @@ public sealed class BoundedPcmBufferTests
         Assert.Equal(4, buffer.Read(live, false));
         Assert.Equal(new byte[] { 11, 12, 13, 14 }, live);
     }
+
+    [Fact]
+    public void DiscardAdvancesReadCursorAndCountsAcrossWraparound()
+    {
+        var buffer = new BoundedPcmBuffer(8);
+        buffer.Write([1, 2, 3, 4, 5, 6]);
+        Assert.Equal(4, buffer.Discard(4));
+        buffer.Write([7, 8, 9, 10]);
+        Assert.Equal(3, buffer.Discard(3));
+
+        var remaining = new byte[4];
+        Assert.Equal(3, buffer.Read(remaining, false));
+        Assert.Equal(new byte[] { 8, 9, 10, 0 }, remaining);
+        Assert.Equal(10, buffer.Snapshot().BytesRead);
+        Assert.Equal(0, buffer.Discard(10));
+        Assert.Equal(0, buffer.Discard(0));
+    }
 }
