@@ -94,6 +94,69 @@ class LivePcmSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pcm_s16be_to_uncompressed_alac(b"\x00\x01")
 
+    def test_realtime_alac_fast_path_matches_airplayv2_wire_packet(self):
+        from pyatv.protocols.raop.packets import AudioPacketHeader
+        from pyatv.protocols.raop.protocols import StreamContext
+        from pyatv.protocols.raop.protocols.airplayv2 import AirPlayV2
+        from pyatv.support.chacha20 import Chacha20Cipher8byteNonce
+        from live_stream import _PipeReadProtocol
+
+        install_pyatv_adapter()
+        key = bytes(range(32))
+        rng = random.Random(2026)
+        raw_blocks = [rng.randbytes(3528) for _ in range(4)]
+
+        async def run():
+            # Fast path via LivePcmSource + _PipeReadProtocol + direct ChaCha20
+            proto = _PipeReadProtocol()
+            proto.connection_made(SimpleNamespace(pause_reading=lambda: None, resume_reading=lambda: None))
+            source = LivePcmSource("unused")
+            source._reader = proto
+            ctx_fast = StreamContext()
+            ctx_fast.sample_rate, ctx_fast.channels, ctx_fast.bytes_per_channel = 44100, 2, 2
+            ctx_fast.rtpseq, ctx_fast.head_ts = 65534, 1000
+            rtsp = SimpleNamespace(session_id=0x12345678)
+            ap2_fast = AirPlayV2(ctx_fast, rtsp)
+            ap2_fast._cipher = Chacha20Cipher8byteNonce(key, key)
+            client_fast = StreamClient(rtsp, ctx_fast, ap2_fast, Settings())
+            sent_fast = []
+            udp_fast = SimpleNamespace(sendto=lambda data, addr=None: sent_fast.append(data))
+
+            # Reference path via standard AirPlayV2.send_audio_packet + s16le_to_airplay + ALAC
+            ctx_ref = StreamContext()
+            ctx_ref.sample_rate, ctx_ref.channels, ctx_ref.bytes_per_channel = 44100, 2, 2
+            ctx_ref.rtpseq, ctx_ref.head_ts = 65534, 1000
+            ap2_ref = AirPlayV2(ctx_ref, rtsp)
+            ap2_ref._cipher = Chacha20Cipher8byteNonce(key, key)
+            sent_ref = []
+            udp_ref = SimpleNamespace(sendto=lambda data, addr=None: sent_ref.append(data))
+
+            stream_bytes = b"".join(raw_blocks)
+            for block in raw_blocks:
+                proto.data_received(block)
+                while len(proto.buffer) >= 1408:
+                    first = len(sent_fast) == 0
+                    sent_frames = await StreamClient._send_packet(client_fast, source, first, udp_fast)
+                    self.assertEqual(352, sent_frames)
+
+            for index in range(len(sent_fast)):
+                chunk = stream_bytes[index * 1408:(index + 1) * 1408]
+                header = AudioPacketHeader.encode(
+                    0x80, 0xE0 if index == 0 else 0x60, ctx_ref.rtpseq, ctx_ref.rtptime, rtsp.session_id
+                )
+                payload = self._reference_uncompressed_alac(s16le_to_airplay(chunk))
+                await ap2_ref.send_audio_packet(udp_ref, header, payload)
+                ctx_ref.rtpseq = (ctx_ref.rtpseq + 1) % (2**16)
+                ctx_ref.head_ts += 352
+
+            self.assertEqual(len(sent_ref), len(sent_fast))
+            self.assertEqual(sent_ref, sent_fast)
+            self.assertEqual(ctx_ref.rtpseq, ctx_fast.rtpseq)
+            self.assertEqual(ctx_ref.head_ts, ctx_fast.head_ts)
+            self.assertEqual(ap2_ref._cipher._out_counter, ap2_fast._cipher._out_counter)
+
+        asyncio.run(run())
+
     def test_diagnostic_tone_emits_airplay_ordered_stereo_samples(self):
         source = DiagnosticToneSource(0.1)
         frames = asyncio.run(source.readframes(32))

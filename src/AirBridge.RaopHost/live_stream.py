@@ -25,14 +25,22 @@ _airplay2_alac_patch_installed = False
 _packet_backlog_patch_installed = False
 SENDER_NAME = "AirBridge"
 _ALAC_UNCOMPRESSED_STEREO_HEADER = 0x100001  # 23 bits
+_ALAC_HEADER_BYTES = b"\x10\x00\x01"
+# Two little-endian int16s that byteswap to b"\x00\x10\x00\x01" (big-endian 0x100001).
+_ALAC_LE_PREFIX = array.array("h", (0x0010, 0x0001))
 _ALAC_END_TAG = 0b111
+_ALAC_TRAILER_BITS = _ALAC_END_TAG << 6
+_IS_LITTLE_ENDIAN = sys.byteorder == "little"
+_AUDIO_HEADER_PACK = struct.Struct(">BBHII").pack
+_NONCE_PACK = struct.Struct("<LQ").pack
+_ZERO_PACKET_1408 = bytes(1408)
 
 
 class _DeferVolumeUntilRecord(Exception):
     """Internal signal consumed by pyatv's stream_file fallback path."""
 
 
-def s16le_to_airplay(data: bytes) -> bytes:
+def s16le_to_airplay(data: bytes | bytearray | memoryview) -> bytes:
     """Convert canonical s16le PCM to the byte order pyatv's RAOP encoder expects.
 
     pyatv's built-in sources run every decoded buffer through its internal
@@ -41,9 +49,10 @@ def s16le_to_airplay(data: bytes) -> bytes:
     """
     if len(data) % 2:
         raise ValueError("16-bit PCM must contain a whole number of samples")
-    if sys.byteorder != "little" or not data:
-        return data
-    samples = array.array("h", data)
+    if not _IS_LITTLE_ENDIAN or not data:
+        return bytes(data) if not isinstance(data, bytes) else data
+    samples = array.array("h")
+    samples.frombytes(data)
     samples.byteswap()
     return samples.tobytes()
 
@@ -55,16 +64,14 @@ def pcm_s16be_to_uncompressed_alac(data: bytes) -> bytes:
     ALAC even when they accept an LPCM SETUP. This lossless ALAC form is
     packet-local, has four bytes of overhead, and needs no encoder state.
     """
-    if len(data) % 4:
+    size = len(data)
+    if size % 4:
         raise ValueError("Stereo 16-bit PCM must contain whole frames")
 
-    # Treat the packet as one big-endian bit string: the 23-bit ALAC element
-    # header (stereo, no explicit size, is-not-compressed), the PCM bytes, the
-    # three-bit end tag, then zero padding to a byte boundary. CPython's
-    # integer conversion does this in C; a per-byte loop costs ~0.2 ms/packet.
-    size = len(data)
-    bits = (_ALAC_UNCOMPRESSED_STEREO_HEADER << (8 * size)) | int.from_bytes(data, "big")
-    bits = ((bits << 3) | _ALAC_END_TAG) << 6
+    # Prepending the 3-byte header (0x100001, 23 active bits) avoids shifting
+    # it across the whole payload; one 9-bit left shift adds the 3-bit end tag
+    # and 6 zero pad bits in CPython's C int implementation.
+    bits = (int.from_bytes(_ALAC_HEADER_BYTES + data, "big") << 9) | _ALAC_TRAILER_BITS
     return bits.to_bytes(size + 4, "big")
 
 
@@ -108,6 +115,67 @@ class _PipeReadProtocol(asyncio.Protocol):
     def _wake(self) -> None:
         if self._waiter is not None and not self._waiter.done():
             self._waiter.set_result(None)
+
+    def _take_uncompressed_alac(self, size: int) -> bytes:
+        """Consume size buffered s16le bytes, byte-swap, and wrap as uncompressed ALAC."""
+        buf = self.buffer
+        samples = array.array("h", _ALAC_LE_PREFIX)
+        view = memoryview(buf)
+        try:
+            samples.frombytes(view[:size])
+        finally:
+            view.release()
+        del buf[:size]
+        if self._paused and len(buf) < _PIPE_READ_HIGH_WATER and not self.eof:
+            self._paused = False
+            self._transport.resume_reading()
+        samples.byteswap()
+        return ((int.from_bytes(samples, "big") << 9) | _ALAC_TRAILER_BITS).to_bytes(size + 4, "big")
+
+    def _take_airplay(self, size: int) -> bytes:
+        """Consume up to size buffered bytes and byte-swap directly from the buffer."""
+        buf = self.buffer
+        available = len(buf)
+        take = size if available >= size else available
+        if not take:
+            return b""
+        if _IS_LITTLE_ENDIAN and take % 2 == 0:
+            samples = array.array("h")
+            view = memoryview(buf)
+            try:
+                samples.frombytes(view[:take])
+            finally:
+                view.release()
+            del buf[:take]
+            if self._paused and len(buf) < _PIPE_READ_HIGH_WATER and not self.eof:
+                self._paused = False
+                self._transport.resume_reading()
+            samples.byteswap()
+            return samples.tobytes()
+        data = bytes(buf[:take])
+        del buf[:take]
+        if self._paused and len(buf) < _PIPE_READ_HIGH_WATER and not self.eof:
+            self._paused = False
+            self._transport.resume_reading()
+        return s16le_to_airplay(data)
+
+    async def read_airplay(self, size: int) -> bytes:
+        """Return exactly size byte-swapped bytes, or fewer only at end of stream."""
+        buf = self.buffer
+        if len(buf) >= size:
+            return self._take_airplay(size)
+        while len(buf) < size and not self.eof:
+            if self._paused:
+                self._paused = False
+                self._transport.resume_reading()
+            self._wanted = size
+            self._waiter = asyncio.get_running_loop().create_future()
+            try:
+                await self._waiter
+            finally:
+                self._waiter = None
+                self._wanted = 0
+        return self._take_airplay(size)
 
     async def read(self, size: int) -> bytes:
         """Return exactly size bytes, or fewer only at end of stream."""
@@ -159,6 +227,7 @@ class LivePcmSource(AudioSource):
         self._path = rf"\\.\pipe\{pipe_name}"
         self._sample_rate = sample_rate
         self._channels = channels
+        self._frame_size = channels * 2
         self._closed = False
         self._transport: asyncio.ReadTransport | None = None
         self._reader: _PipeReadProtocol | None = None
@@ -173,13 +242,14 @@ class LivePcmSource(AudioSource):
         return self
 
     async def readframes(self, nframes: int) -> bytes:
-        if self._closed or self._reader is None:
+        reader = self._reader
+        if self._closed or reader is None:
             return self.NO_FRAMES
-        requested = nframes * self.channels * self.sample_size
-        data = await self._reader.read(requested)
+        requested = nframes * self._frame_size
+        data = await reader.read_airplay(requested)
         if len(data) < requested:
             self._closed = True
-        return s16le_to_airplay(data)
+        return data
 
     async def close(self) -> None:
         self._closed = True
@@ -364,33 +434,66 @@ def install_pyatv_adapter() -> None:
             protocol.context.server_port = stream_info["dataPort"]
             protocol._cipher = Chacha20Cipher8byteNonce(shared_secret, shared_secret)
 
+        default_ap2_send = airplayv2.AirPlayV2.send_audio_packet
+
         async def send_realtime_alac_packet(stream_client, source, first_packet, transport):
-            if not isinstance(stream_client._protocol, airplayv2.AirPlayV2):
+            protocol = stream_client._protocol
+            if not isinstance(protocol, airplayv2.AirPlayV2):
                 return await original_send_packet(stream_client, source, first_packet, transport)
-            if stream_client.context.padding_sent >= stream_client.context.latency:
+            context = stream_client.context
+            if context.padding_sent >= context.latency:
                 return 0
 
-            frames = await source.readframes(FRAMES_PER_PACKET)
-            if not frames:
-                frames = stream_client.context.packet_size * b"\x00"
-                stream_client.context.padding_sent += FRAMES_PER_PACKET
-            elif len(frames) != stream_client.context.packet_size:
-                frames += (stream_client.context.packet_size - len(frames)) * b"\x00"
+            packet_size = FRAMES_PER_PACKET * context.channels * context.bytes_per_channel
+            if (
+                _IS_LITTLE_ENDIAN
+                and isinstance(source, LivePcmSource)
+                and not source._closed
+                and source._reader is not None
+                and source._frame_size == context.channels * context.bytes_per_channel
+                and packet_size % 4 == 0
+                and len(source._reader.buffer) >= packet_size
+            ):
+                payload = source._reader._take_uncompressed_alac(packet_size)
+            else:
+                frames = await source.readframes(FRAMES_PER_PACKET)
+                frame_len = len(frames)
+                if not frame_len:
+                    frames = _ZERO_PACKET_1408 if packet_size == 1408 else bytes(packet_size)
+                    context.padding_sent += FRAMES_PER_PACKET
+                elif frame_len != packet_size:
+                    frames += bytes(packet_size - frame_len)
+                payload = pcm_s16be_to_uncompressed_alac(frames)
 
-            header = AudioPacketHeader.encode(
+            rtpseq = context.rtpseq
+            rtptime = context.head_ts + context.latency
+            header = _AUDIO_HEADER_PACK(
                 0x80,
                 0xE0 if first_packet else 0x60,
-                stream_client.context.rtpseq,
-                stream_client.context.rtptime,
+                rtpseq,
+                rtptime,
                 stream_client.rtsp.session_id,
             )
-            payload = pcm_s16be_to_uncompressed_alac(frames)
-            rtpseq, packet = await stream_client._protocol.send_audio_packet(
-                transport, header, payload
-            )
+
+            cipher = protocol._cipher
+            if type(protocol).send_audio_packet is default_ap2_send and (
+                cipher is None or type(cipher) is Chacha20Cipher8byteNonce
+            ):
+                if cipher is not None:
+                    counter = cipher._out_counter
+                    nonce = _NONCE_PACK(0, counter)
+                    cipher._out_counter = counter + 1
+                    encrypted = cipher._enc_out.encrypt(nonce, payload, header[4:12])
+                    packet = b"".join((header, encrypted, nonce[4:]))
+                else:
+                    packet = header + payload
+                transport.sendto(packet)
+            else:
+                rtpseq, packet = await protocol.send_audio_packet(transport, header, payload)
+
             stream_client._packet_backlog[rtpseq] = packet
-            stream_client.context.rtpseq = (stream_client.context.rtpseq + 1) % (2**16)
-            stream_client.context.head_ts += FRAMES_PER_PACKET
+            context.rtpseq = (rtpseq + 1) & 0xFFFF
+            context.head_ts += FRAMES_PER_PACKET
             return FRAMES_PER_PACKET
 
         airplayv2.AirPlayV2.setup_audio_stream = setup_realtime_alac
