@@ -64,9 +64,15 @@ public sealed class ReceiverRowControlTests
             row.SetPlaybackState(StreamState.Idle);
             row.SetSelected(true);
             row.SetVolume(40);
+            row.SetAlignmentTrim(0);
         }
         Assert.Equal(0, layouts);
         Assert.Equal(0, repaints);
+
+        row.SetAlignmentTrim(20);
+        Assert.Contains("alignment trim 20 milliseconds", row.AccessibleDescription);
+        var trimLabel = Assert.Single(row.Controls.OfType<Label>());
+        Assert.Equal("Sync 20 ms", trimLabel.Text);
 
         row.SetPlaybackState(StreamState.Streaming);
         Assert.True(layouts > 0);
@@ -182,6 +188,44 @@ public sealed class ReceiverRowControlTests
         for (var y = 0; y < row.Height; y++)
             for (var x = 0; x < row.Width; x++)
                 Assert.Equal(fullBmp.GetPixel(x, y), fastBmp.GetPixel(x, y));
+    }
+
+    [Fact]
+    public void UnchangedFlyoutTelemetryTickDoesNotAllocateOrRepaintStatus()
+    {
+        using var flyout = new TrayFlyoutForm(AppThemeMode.Dark);
+        var receiver = new ReceiverInfo("speaker-a", "Desk Speaker", "local", false, DateTimeOffset.UtcNow);
+        flyout.SetReceivers([receiver], new HashSet<string>(["speaker-a"]), new Dictionary<string, int> { ["speaker-a"] = 40 },
+            new Dictionary<string, int> { ["speaker-a"] = 20 });
+        flyout.UpdateStatus(StreamState.Streaming, "Streaming to 1 speaker · 0:10", string.Empty);
+        flyout.UpdateReceiver("speaker-a", StreamState.Streaming, 40, true, null, 20);
+        flyout.CreateControl();
+
+        var repaints = 0;
+        foreach (Control child in flyout.Controls)
+            HookInvalidated(child, () => repaints++);
+
+        // Warm up once, then verify repeated unchanged ticks neither invalidate nor allocate.
+        flyout.UpdateStatus(StreamState.Streaming, "Streaming to 1 speaker · 0:10", string.Empty);
+        flyout.UpdateReceiver("speaker-a", StreamState.Streaming, 40, true, null, 20);
+        repaints = 0;
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var tick = 0; tick < 100; tick++)
+        {
+            flyout.UpdateStatus(StreamState.Streaming, "Streaming to 1 speaker · 0:10", string.Empty);
+            flyout.UpdateReceiver("speaker-a", StreamState.Streaming, 40, true, null, 20);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, repaints);
+        Assert.InRange(allocated, 0, 512);
+
+        static void HookInvalidated(Control control, Action onInvalidated)
+        {
+            control.Invalidated += (_, _) => onInvalidated();
+            foreach (Control child in control.Controls) HookInvalidated(child, onInvalidated);
+        }
     }
 
     private static void PaintRow(ReceiverRowControl row)

@@ -73,6 +73,7 @@ public sealed class ReceiverRowControl : UserControl
     private int _heightStart;
     private int _heightTarget;
     private int _alignmentTrimMilliseconds;
+    private bool _alignmentTrimInitialized;
 
     public ReceiverRowControl()
     {
@@ -692,7 +693,10 @@ public sealed class ReceiverRowControl : UserControl
 
     public void SetAlignmentTrim(int milliseconds)
     {
-        _alignmentTrimMilliseconds = Math.Clamp(milliseconds, ReceiverAlignmentPlan.MinimumTrimMilliseconds, ReceiverAlignmentPlan.MaximumTrimMilliseconds);
+        var clamped = Math.Clamp(milliseconds, ReceiverAlignmentPlan.MinimumTrimMilliseconds, ReceiverAlignmentPlan.MaximumTrimMilliseconds);
+        if (_alignmentTrimInitialized && clamped == _alignmentTrimMilliseconds) return;
+        _alignmentTrimInitialized = true;
+        _alignmentTrimMilliseconds = clamped;
         _trimValue.Text = $"Sync {_alignmentTrimMilliseconds} ms";
         _trimValue.AccessibleDescription = $"Additional alignment delay is {_alignmentTrimMilliseconds} milliseconds.";
         _trimDown.Enabled = _alignmentTrimMilliseconds > 0;
