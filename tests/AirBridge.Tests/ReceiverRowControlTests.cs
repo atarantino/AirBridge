@@ -132,6 +132,58 @@ public sealed class ReceiverRowControlTests
         Assert.True(row.AnimationBounds.IsEmpty);
     }
 
+    [Theory]
+    [InlineData(true, StreamState.Streaming)]
+    [InlineData(false, StreamState.Streaming)]
+    [InlineData(true, StreamState.Connecting)]
+    public void ClippedAnimationFastPathMatchesFullPaintPixelForPixel(bool compact, StreamState state)
+    {
+        using var row = new ReceiverRowControl();
+        if (compact) row.UseCompactLayout();
+        row.Bind(new ReceiverInfo("speaker-a", "Desk Speaker", "local", false, DateTimeOffset.UtcNow), selected: true, state: state);
+        if (compact) row.SetCompactStreamActive(true);
+        else row.SetDashboardStreamActive(true);
+        row.SetBounds(0, 0, 440, compact ? 64 : 72);
+        row.PerformLayout();
+
+        var onBg = typeof(Control).GetMethod("OnPaintBackground", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var onPaint = typeof(Control).GetMethod("OnPaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var advance = typeof(ReceiverRowControl).GetMethod("AdvanceAnimationFrame", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        using var fastBmp = new System.Drawing.Bitmap(row.Width, row.Height);
+        using var fullBmp = new System.Drawing.Bitmap(row.Width, row.Height);
+
+        // Initial full paint on fastBmp populates cached animation geometry.
+        using (var g = System.Drawing.Graphics.FromImage(fastBmp))
+        {
+            using var pe = new PaintEventArgs(g, row.ClientRectangle);
+            onBg.Invoke(row, [pe]);
+            onPaint.Invoke(row, [pe]);
+        }
+        var clip = row.AnimationBounds;
+        Assert.False(clip.IsEmpty);
+
+        // Advance frame and repaint ONLY clip on fastBmp, vs full paint on fullBmp.
+        advance.Invoke(row, null);
+        using (var g = System.Drawing.Graphics.FromImage(fastBmp))
+        {
+            g.SetClip(clip);
+            using var pe = new PaintEventArgs(g, clip);
+            onBg.Invoke(row, [pe]);
+            onPaint.Invoke(row, [pe]);
+        }
+        using (var g = System.Drawing.Graphics.FromImage(fullBmp))
+        {
+            using var pe = new PaintEventArgs(g, row.ClientRectangle);
+            onBg.Invoke(row, [pe]);
+            onPaint.Invoke(row, [pe]);
+        }
+
+        for (var y = 0; y < row.Height; y++)
+            for (var x = 0; x < row.Width; x++)
+                Assert.Equal(fullBmp.GetPixel(x, y), fastBmp.GetPixel(x, y));
+    }
+
     private static void PaintRow(ReceiverRowControl row)
     {
         using var bitmap = new System.Drawing.Bitmap(row.Width, row.Height);

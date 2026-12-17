@@ -50,10 +50,25 @@ public sealed class ReceiverRowControl : UserControl
     private bool _hovered;
     private float _hoverAlpha;
     private int _equalizerFrame;
+    private enum AnimationKind { None, Equalizer, PendingSpinner }
+
     // Area the last paint drew animated content into (equalizer bars or the
     // pending spinner). Animation frames repaint only this area, not the row.
     private Rectangle _animationBounds;
     internal Rectangle AnimationBounds => _animationBounds;
+    private AnimationKind _animationKind;
+    private Point _equalizerOrigin;
+    private Rectangle _spinnerBounds;
+    private bool _canFastPaintAnimation;
+    private Font? _cachedIconFont;
+    private Font? _cachedNameFont;
+    private Font? _cachedSecondaryFont;
+    private float _cachedFontTextScale;
+    private bool _cachedFontCompact;
+    private SolidBrush? _cachedBackgroundBrush;
+    private Color _cachedBackgroundColor;
+    private SolidBrush? _cachedAccentBrush;
+    private Color _cachedAccentColor;
     private int _heightFrame;
     private int _heightStart;
     private int _heightTarget;
@@ -129,6 +144,7 @@ public sealed class ReceiverRowControl : UserControl
         _volume.ShowThumbAtRest = false;
         _volume.TrackThickness = 5;
         _volume.HorizontalInset = 0;
+        InvalidateAnimationCache();
         PerformLayout();
         UpdateAccessibility();
         Invalidate();
@@ -137,6 +153,7 @@ public sealed class ReceiverRowControl : UserControl
     internal void ApplyTextScale()
     {
         _trimValue.Font = UiGeometry.UiFont(8F, FontStyle.Bold);
+        InvalidateAnimationCache();
         if (_compact) UpdateCompactHeight(false);
         else
         {
@@ -151,6 +168,7 @@ public sealed class ReceiverRowControl : UserControl
     {
         if (_compactStreamActive == active) return;
         _compactStreamActive = active;
+        InvalidateAnimationCache();
         UpdateVolumePresentation();
         UpdateAccessibility();
         UpdateCompactHeight(Visible && IsHandleCreated);
@@ -162,6 +180,7 @@ public sealed class ReceiverRowControl : UserControl
     {
         if (_dashboardStreamActive == active) return;
         _dashboardStreamActive = active;
+        InvalidateAnimationCache();
         UpdateDashboardPresentation();
     }
 
@@ -189,6 +208,7 @@ public sealed class ReceiverRowControl : UserControl
         _sleep.Visible = receiver.SupportsPowerControl;
         _selected = selected;
         _volume.Value = volume;
+        InvalidateAnimationCache();
         SetAlignmentTrim(alignmentTrimMilliseconds);
         ApplyPlaybackState(state, detail);
     }
@@ -207,6 +227,7 @@ public sealed class ReceiverRowControl : UserControl
     {
         _streamState = state;
         _detail = detail;
+        InvalidateAnimationCache();
         UpdateDashboardPresentation();
         UpdateVolumePresentation();
         _equalizerTimer.Enabled = IsAnimatedState(state) && Visible;
@@ -237,6 +258,7 @@ public sealed class ReceiverRowControl : UserControl
     public void ApplyTheme(ThemePalette palette)
     {
         _palette = palette;
+        InvalidateAnimationCache();
         BackColor = palette.Surface;
         ForeColor = palette.Text;
         _volume.ApplyTheme(palette);
@@ -256,6 +278,7 @@ public sealed class ReceiverRowControl : UserControl
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
+        InvalidateAnimationCache();
         var scale = DeviceDpi / 96f;
         var verticalScale = scale * SystemTextScale.Current;
         var right = (int)(12 * scale);
@@ -333,16 +356,31 @@ public sealed class ReceiverRowControl : UserControl
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         if (_palette.IsHighContrast) { e.Graphics.Clear(SystemColors.Window); return; }
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(Parent?.BackColor ?? _palette.Surface);
         var bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
-        using var path = UiGeometry.Rounded(bounds, UiGeometry.Scale(this, 11));
+        var radius = UiGeometry.Scale(this, 11);
         var highlighted = !_compact ? _selected : IsCompactPlaybackHighlighted(_compactStreamActive, _streamState);
         var baseSurface = highlighted ? _palette.SurfaceSelected : _palette.Surface;
         var hovered = Blend(baseSurface, _palette.SurfaceHover, _hoverAlpha);
-        using var brush = new SolidBrush(hovered);
+        var bgBrush = GetCachedBrush(ref _cachedBackgroundBrush, ref _cachedBackgroundColor, hovered);
+
+        // When repainting a clip rectangle strictly inside the flat card interior
+        // (such as the 90 ms equalizer animation), skip the full rounded-path pass.
+        if (!e.ClipRectangle.IsEmpty)
+        {
+            var innerHorizontal = Rectangle.Inflate(bounds, -radius, -2);
+            var innerVertical = Rectangle.Inflate(bounds, -2, -radius);
+            if (innerHorizontal.Contains(e.ClipRectangle) || innerVertical.Contains(e.ClipRectangle))
+            {
+                e.Graphics.FillRectangle(bgBrush, e.ClipRectangle);
+                return;
+            }
+        }
+
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.Clear(Parent?.BackColor ?? _palette.Surface);
+        using var path = UiGeometry.Rounded(bounds, radius);
         using var border = new Pen(highlighted ? _palette.Accent : _palette.Border);
-        e.Graphics.FillPath(brush, path);
+        e.Graphics.FillPath(bgBrush, path);
         e.Graphics.DrawPath(border, path);
     }
 
@@ -352,13 +390,69 @@ public sealed class ReceiverRowControl : UserControl
         if (!_animationBounds.IsEmpty) Invalidate(_animationBounds);
     }
 
+    private void InvalidateAnimationCache()
+    {
+        _animationKind = AnimationKind.None;
+        _canFastPaintAnimation = false;
+    }
+
     private void AddAnimationBounds(Rectangle area) =>
         _animationBounds = _animationBounds.IsEmpty ? area : Rectangle.Union(_animationBounds, area);
+
+    private void EnsureCachedFonts()
+    {
+        var scale = SystemTextScale.Current;
+        if (_cachedNameFont is not null && Math.Abs(_cachedFontTextScale - scale) < 0.001f && _cachedFontCompact == _compact)
+            return;
+        DisposeCachedFonts();
+        _cachedIconFont = UiGeometry.IconFont(_compact ? 14F : 17F);
+        _cachedNameFont = UiGeometry.UiFont(10F, FontStyle.Bold);
+        _cachedSecondaryFont = UiGeometry.UiFont(_compact ? 8.5F : 9F);
+        _cachedFontTextScale = scale;
+        _cachedFontCompact = _compact;
+    }
+
+    private void DisposeCachedFonts()
+    {
+        _cachedIconFont?.Dispose();
+        _cachedIconFont = null;
+        _cachedNameFont?.Dispose();
+        _cachedNameFont = null;
+        _cachedSecondaryFont?.Dispose();
+        _cachedSecondaryFont = null;
+    }
+
+    private static SolidBrush GetCachedBrush(ref SolidBrush? cached, ref Color cachedColor, Color color)
+    {
+        if (cached is not null && cachedColor == color) return cached;
+        cached?.Dispose();
+        cached = new SolidBrush(color);
+        cachedColor = color;
+        return cached;
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
+        if (_canFastPaintAnimation &&
+            _animationKind != AnimationKind.None &&
+            !_animationBounds.IsEmpty &&
+            !e.ClipRectangle.IsEmpty &&
+            _animationBounds.Contains(e.ClipRectangle) &&
+            (!Focused || !ShowFocusCues))
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            if (_animationKind == AnimationKind.Equalizer)
+                DrawEqualizer(e.Graphics, _equalizerOrigin.X, _equalizerOrigin.Y);
+            else if (_animationKind == AnimationKind.PendingSpinner)
+                DrawPendingSpinner(e.Graphics, _spinnerBounds);
+            return;
+        }
+
         _animationBounds = Rectangle.Empty;
+        _animationKind = AnimationKind.None;
+        _canFastPaintAnimation = false;
+        EnsureCachedFonts();
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         if (_compact)
         {
@@ -368,7 +462,7 @@ public sealed class ReceiverRowControl : UserControl
         var s = DeviceDpi / 96f;
         var v = s * SystemTextScale.Current;
         var glyphBox = new Rectangle((int)(14 * s), (Height - (int)(34 * s)) / 2, (int)(34 * s), (int)(34 * s));
-        using var iconFont = UiGeometry.IconFont(17F);
+        var iconFont = _cachedIconFont!;
         TextRenderer.DrawText(e.Graphics, "\uE767", iconFont, glyphBox, _palette.IsHighContrast ? SystemColors.WindowText : _palette.SecondaryText,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
@@ -376,8 +470,8 @@ public sealed class ReceiverRowControl : UserControl
         var nameRight = _volume.Left - (int)(34 * s);
         var nameBounds = new Rectangle(textLeft, (int)(12 * v), Math.Max(40, nameRight - textLeft), (int)(23 * v));
         var statusBounds = new Rectangle(textLeft + (int)(13 * s), nameBounds.Bottom + (int)(2 * v), Math.Max(30, nameRight - textLeft - (int)(13 * s)), (int)(20 * v));
-        using var nameFont = UiGeometry.UiFont(10F, FontStyle.Bold);
-        using var secondaryFont = UiGeometry.UiFont(9F);
+        var nameFont = _cachedNameFont!;
+        var secondaryFont = _cachedSecondaryFont!;
         TextRenderer.DrawText(e.Graphics, _receiver?.Name ?? "Speaker", nameFont, nameBounds, _palette.IsHighContrast ? SystemColors.WindowText : _palette.Text,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
@@ -389,14 +483,35 @@ public sealed class ReceiverRowControl : UserControl
         TextRenderer.DrawText(e.Graphics, detail, secondaryFont, statusBounds, _palette.IsHighContrast ? SystemColors.WindowText : _palette.SecondaryText,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
-        if (_streamState == StreamState.Streaming) DrawEqualizer(e.Graphics, Math.Min(nameRight - (int)(24 * s), nameBounds.Left + TextRenderer.MeasureText(_receiver?.Name ?? "", nameFont).Width + (int)(7 * s)), nameBounds.Top + (int)(5 * s));
+        if (_streamState == StreamState.Streaming)
+        {
+            var measuredWidth = TextRenderer.MeasureText(_receiver?.Name ?? "", nameFont).Width;
+            var naturalX = nameBounds.Left + measuredWidth + (int)(7 * s);
+            var eqX = Math.Min(nameRight - (int)(24 * s), naturalX);
+            var eqY = nameBounds.Top + (int)(5 * s);
+            DrawEqualizer(e.Graphics, eqX, eqY);
+            _animationKind = AnimationKind.Equalizer;
+            _equalizerOrigin = new Point(eqX, eqY);
+            _canFastPaintAnimation = eqX == naturalX && !_animationBounds.IntersectsWith(statusBounds);
+        }
         DrawSelection(e.Graphics);
         DrawFocusRing(e.Graphics);
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _hoverTimer.Dispose(); _equalizerTimer.Dispose(); _heightTimer.Dispose(); _toolTip.Dispose(); }
+        if (disposing)
+        {
+            _hoverTimer.Dispose();
+            _equalizerTimer.Dispose();
+            _heightTimer.Dispose();
+            _toolTip.Dispose();
+            DisposeCachedFonts();
+            _cachedBackgroundBrush?.Dispose();
+            _cachedBackgroundBrush = null;
+            _cachedAccentBrush?.Dispose();
+            _cachedAccentBrush = null;
+        }
         base.Dispose(disposing);
     }
 
@@ -415,9 +530,9 @@ public sealed class ReceiverRowControl : UserControl
         var nameRight = _sleep.Visible ? _sleep.Left : checkBox.Left;
         var nameBounds = new Rectangle(nameLeft, CompactExpanded ? (int)(5 * v) : 0, Math.Max(40, nameRight - (int)(8 * s) - nameLeft), CompactExpanded ? (int)(25 * v) : Height);
 
-        using var iconFont = UiGeometry.IconFont(14F);
-        using var nameFont = UiGeometry.UiFont(10F, FontStyle.Bold);
-        using var statusFont = UiGeometry.UiFont(8.5F);
+        var iconFont = _cachedIconFont!;
+        var nameFont = _cachedNameFont!;
+        var statusFont = _cachedSecondaryFont!;
         var tileActive = _streamState == StreamState.Streaming;
         using var tilePath = UiGeometry.Rounded(glyphBox, UiGeometry.Scale(this, 8));
         using var tileBrush = new SolidBrush(tileActive ? _palette.Accent : _palette.SurfaceHover);
@@ -436,7 +551,14 @@ public sealed class ReceiverRowControl : UserControl
         {
             var measured = TextRenderer.MeasureText(graphics, _receiver?.Name ?? string.Empty, nameFont, Size.Empty,
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
-            DrawEqualizer(graphics, (int)Math.Min(checkBox.Left - (int)(19 * s), nameLeft + measured + (int)(6 * s)), (int)(11 * v));
+            var naturalX = nameLeft + measured + (int)(6 * s);
+            var eqX = (int)Math.Min(checkBox.Left - (int)(19 * s), naturalX);
+            var eqY = (int)(11 * v);
+            DrawEqualizer(graphics, eqX, eqY);
+            _animationKind = AnimationKind.Equalizer;
+            _equalizerOrigin = new Point(eqX, eqY);
+            _canFastPaintAnimation = eqX == naturalX && !_animationBounds.IntersectsWith(checkBox) &&
+                                     (!_sleep.Visible || !_animationBounds.IntersectsWith(_sleep.Bounds));
         }
 
         if (_streamState is not StreamState.Idle and not StreamState.Streaming)
@@ -456,13 +578,21 @@ public sealed class ReceiverRowControl : UserControl
         DrawFocusRing(graphics);
     }
 
+    private void DrawPendingSpinner(Graphics graphics, Rectangle bounds)
+    {
+        using var spinner = new Pen(_palette.Accent, Math.Max(1.5f, 2f * DeviceDpi / 96f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        graphics.DrawArc(spinner, Rectangle.Inflate(bounds, -2, -2), _equalizerFrame * 60, 235);
+    }
+
     private void DrawCompactSelection(Graphics graphics, Rectangle bounds)
     {
         if (IsPendingState(_streamState))
         {
-            using var spinner = new Pen(_palette.Accent, Math.Max(1.5f, 2f * DeviceDpi / 96f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            graphics.DrawArc(spinner, Rectangle.Inflate(bounds, -2, -2), _equalizerFrame * 60, 235);
+            DrawPendingSpinner(graphics, bounds);
             AddAnimationBounds(Rectangle.Inflate(bounds, 1, 1));
+            _animationKind = AnimationKind.PendingSpinner;
+            _spinnerBounds = bounds;
+            _canFastPaintAnimation = true;
             return;
         }
 
@@ -684,9 +814,14 @@ public sealed class ReceiverRowControl : UserControl
     private void DrawEqualizer(Graphics graphics, int x, int y)
     {
         var unit = UiGeometry.Scale(this, 2);
-        var heights = new[] { 2 + (_equalizerFrame % 3), 4 - (_equalizerFrame % 3), 2 + ((_equalizerFrame + 1) % 3) };
-        using var brush = new SolidBrush(_palette.Accent);
-        for (var i = 0; i < 3; i++) graphics.FillRectangle(brush, x + i * unit * 2, y + unit * (4 - heights[i]), unit, unit * heights[i]);
+        var phase = _equalizerFrame % 3;
+        var h0 = 2 + phase;
+        var h1 = 4 - phase;
+        var h2 = 2 + ((_equalizerFrame + 1) % 3);
+        var brush = GetCachedBrush(ref _cachedAccentBrush, ref _cachedAccentColor, _palette.Accent);
+        graphics.FillRectangle(brush, x, y + unit * (4 - h0), unit, unit * h0);
+        graphics.FillRectangle(brush, x + unit * 2, y + unit * (4 - h1), unit, unit * h1);
+        graphics.FillRectangle(brush, x + unit * 4, y + unit * (4 - h2), unit, unit * h2);
         AddAnimationBounds(new Rectangle(x - 1, y - 1, unit * 5 + 2, unit * 4 + 2));
     }
 
