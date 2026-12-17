@@ -28,22 +28,22 @@ internal static class UiGeometry
         return path;
     }
 
-    public static Font UiFont(float size, FontStyle style = FontStyle.Regular)
+    private static readonly string ResolvedUiFontFamily = ResolveFontFamily("Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI");
+    private static readonly string ResolvedIconFontFamily = ResolveFontFamily("Segoe Fluent Icons", "Segoe Fluent Icons", "Segoe MDL2 Assets");
+
+    private static string ResolveFontFamily(string preferred, string expectedMatch, string fallback)
     {
-        var scaledSize = size * SystemTextScale.Current;
-        using var candidate = new Font("Segoe UI Variable Text", scaledSize, style);
-        return candidate.Name.Contains("Segoe UI Variable", StringComparison.OrdinalIgnoreCase)
-            ? new Font(candidate.FontFamily, scaledSize, style)
-            : new Font("Segoe UI", scaledSize, style);
+        using var candidate = new Font(preferred, 9F);
+        return candidate.Name.Contains(expectedMatch, StringComparison.OrdinalIgnoreCase)
+            ? candidate.Name
+            : fallback;
     }
 
-    public static Font IconFont(float size)
-    {
-        using var candidate = new Font("Segoe Fluent Icons", size);
-        return candidate.Name.Equals("Segoe Fluent Icons", StringComparison.OrdinalIgnoreCase)
-            ? new Font(candidate.FontFamily, size)
-            : new Font("Segoe MDL2 Assets", size);
-    }
+    public static Font UiFont(float size, FontStyle style = FontStyle.Regular) =>
+        new(ResolvedUiFontFamily, size * SystemTextScale.Current, style);
+
+    public static Font IconFont(float size) =>
+        new(ResolvedIconFontFamily, size);
 
     public static void RescaleText(Control root, float previous, float current)
     {
