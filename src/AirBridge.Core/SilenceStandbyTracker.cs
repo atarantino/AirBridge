@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+
 namespace AirBridge.Core;
 
 public enum SilenceStandbyAction { None, EnterStandby, Resume }
@@ -8,8 +11,49 @@ public static class PcmSignalDetector
 
     public static bool ContainsSignal(ReadOnlySpan<byte> s16LePcm)
     {
-        for (var index = 0; index + 1 < s16LePcm.Length; index += sizeof(short))
-            if (Math.Abs((int)BitConverter.ToInt16(s16LePcm.Slice(index, sizeof(short)))) >= PeakThreshold) return true;
+        if (!BitConverter.IsLittleEndian)
+        {
+            for (var offset = 0; offset + 1 < s16LePcm.Length; offset += sizeof(short))
+            {
+                var sample = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(s16LePcm.Slice(offset, sizeof(short)));
+                if (sample >= PeakThreshold || sample <= -PeakThreshold) return true;
+            }
+            return false;
+        }
+
+        var samples = MemoryMarshal.Cast<byte, short>(s16LePcm);
+        var index = 0;
+        if (Vector256.IsHardwareAccelerated && samples.Length >= Vector256<short>.Count)
+        {
+            var posThreshold = Vector256.Create((short)PeakThreshold);
+            var negThreshold = Vector256.Create((short)-PeakThreshold);
+            ref var first = ref MemoryMarshal.GetReference(samples);
+            var limit = samples.Length - Vector256<short>.Count;
+            for (; index <= limit; index += Vector256<short>.Count)
+            {
+                var chunk = Vector256.LoadUnsafe(ref first, (nuint)index);
+                var active = Vector256.GreaterThanOrEqual(chunk, posThreshold) |
+                             Vector256.LessThanOrEqual(chunk, negThreshold);
+                if (active != Vector256<short>.Zero) return true;
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated && samples.Length >= Vector128<short>.Count)
+        {
+            var posThreshold = Vector128.Create((short)PeakThreshold);
+            var negThreshold = Vector128.Create((short)-PeakThreshold);
+            ref var first = ref MemoryMarshal.GetReference(samples);
+            var limit = samples.Length - Vector128<short>.Count;
+            for (; index <= limit; index += Vector128<short>.Count)
+            {
+                var chunk = Vector128.LoadUnsafe(ref first, (nuint)index);
+                var active = Vector128.GreaterThanOrEqual(chunk, posThreshold) |
+                             Vector128.LessThanOrEqual(chunk, negThreshold);
+                if (active != Vector128<short>.Zero) return true;
+            }
+        }
+
+        for (; index < samples.Length; index++)
+            if (samples[index] >= PeakThreshold || samples[index] <= -PeakThreshold) return true;
         return false;
     }
 }

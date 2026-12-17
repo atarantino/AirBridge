@@ -18,6 +18,33 @@ public sealed class SilenceStandbyTests
     }
 
     [Fact]
+    public void SignalDetectorMatchesAllLaneOffsetsMinValueAndOddByteTail()
+    {
+        // Exercise every SIMD lane, scalar tail, short.MinValue, and trailing odd byte.
+        var quiet = new short[40];
+        for (var i = 0; i < quiet.Length; i++) quiet[i] = (short)((i % 19) - 9); // [-9, +9]
+        var quietBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(quiet.AsSpan()).ToArray();
+        Assert.False(PcmSignalDetector.ContainsSignal(quietBytes));
+
+        // Trailing odd byte should be ignored without crashing.
+        var oddBytes = new byte[quietBytes.Length + 1];
+        quietBytes.CopyTo(oddBytes, 0);
+        oddBytes[^1] = 0xFF;
+        Assert.False(PcmSignalDetector.ContainsSignal(oddBytes));
+
+        foreach (var activeValue in new short[] { 10, -10, short.MaxValue, short.MinValue })
+        {
+            for (var position = 0; position < quiet.Length; position++)
+            {
+                var buffer = (short[])quiet.Clone();
+                buffer[position] = activeValue;
+                Assert.True(PcmSignalDetector.ContainsSignal(
+                    System.Runtime.InteropServices.MemoryMarshal.AsBytes(buffer.AsSpan())));
+            }
+        }
+    }
+
+    [Fact]
     public void SustainedSilenceTriggersOnceAtConfiguredBoundary()
     {
         var tracker = new SilenceStandbyTracker();
