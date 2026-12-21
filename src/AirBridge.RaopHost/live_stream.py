@@ -5,7 +5,6 @@ import asyncio
 import array
 import contextvars
 import math
-import os
 import struct
 import sys
 
@@ -24,7 +23,6 @@ _stream_volume_patch_installed = False
 _airplay2_alac_patch_installed = False
 _packet_backlog_patch_installed = False
 SENDER_NAME = "AirBridge"
-_ALAC_UNCOMPRESSED_STEREO_HEADER = 0x100001  # 23 bits
 _ALAC_HEADER_BYTES = b"\x10\x00\x01"
 # Two little-endian int16s that byteswap to b"\x00\x10\x00\x01" (big-endian 0x100001).
 _ALAC_LE_PREFIX = array.array("h", (0x0010, 0x0001))
@@ -177,27 +175,6 @@ class _PipeReadProtocol(asyncio.Protocol):
                 self._wanted = 0
         return self._take_airplay(size)
 
-    async def read(self, size: int) -> bytes:
-        """Return exactly size bytes, or fewer only at end of stream."""
-        while len(self.buffer) < size and not self.eof:
-            if self._paused:
-                # The request is larger than the high-water mark; keep reading.
-                self._paused = False
-                self._transport.resume_reading()
-            self._wanted = size
-            self._waiter = asyncio.get_running_loop().create_future()
-            try:
-                await self._waiter
-            finally:
-                self._waiter = None
-                self._wanted = 0
-        data = bytes(self.buffer[:size])
-        del self.buffer[:size]
-        if self._paused and len(self.buffer) < _PIPE_READ_HIGH_WATER and not self.eof:
-            self._paused = False
-            self._transport.resume_reading()
-        return data
-
 
 def _open_read_only_overlapped_pipe(path: str):
     import _winapi
@@ -332,7 +309,6 @@ def install_pyatv_adapter() -> None:
     from pyatv import exceptions
     from pyatv.protocols.airplay.auth import hap_transient
     from pyatv.protocols.raop.fifo import PacketFifo
-    from pyatv.protocols.raop.packets import AudioPacketHeader
     from pyatv.protocols.raop.protocols import airplayv2
     from pyatv.protocols.raop.stream_client import StreamClient
     from pyatv.support.chacha20 import Chacha20Cipher8byteNonce

@@ -16,7 +16,7 @@ from pyatv.const import Protocol
 from pyatv.core.facade import FacadeStream
 from pyatv.protocols.airplay.auth import hap_transient
 from pyatv.protocols.airplay.utils import pct_to_dbfs
-from pyatv.protocols.raop.audio_source import AudioSource, _to_audio_samples
+from pyatv.protocols.raop.audio_source import _to_audio_samples
 from pyatv.protocols.raop.stream_client import StreamClient
 from pyatv.settings import Settings
 
@@ -195,11 +195,9 @@ class LivePcmSourcePipeTests(unittest.IsolatedAsyncioTestCase):
     async def test_reads_exact_packets_then_reports_eof_once(self):
         name, handle = self._create_server()
         payload = bytes(range(256)) * 50
-        connected = threading.Event()
 
         def serve():
             _winapi.ConnectNamedPipe(handle, _winapi.NULL)
-            connected.set()
             # Several writes that do not line up with the 1,408-byte packet size.
             for start in range(0, len(payload), 3000):
                 _winapi.WriteFile(handle, payload[start:start + 3000])
