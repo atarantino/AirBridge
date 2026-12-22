@@ -553,7 +553,7 @@ public sealed class ReceiverRowControl : UserControl
             var measured = TextRenderer.MeasureText(graphics, _receiver?.Name ?? string.Empty, nameFont, Size.Empty,
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
             var naturalX = nameLeft + measured + (int)(6 * s);
-            var eqX = (int)Math.Min(checkBox.Left - (int)(19 * s), naturalX);
+            var eqX = Math.Min(checkBox.Left - (int)(19 * s), naturalX);
             var eqY = (int)(11 * v);
             DrawEqualizer(graphics, eqX, eqY);
             _animationKind = AnimationKind.Equalizer;
