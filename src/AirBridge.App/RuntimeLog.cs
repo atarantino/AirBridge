@@ -1,13 +1,12 @@
-using System.Net;
 using System.Text;
-using System.Text.RegularExpressions;
+using AirBridge.Core;
 
 namespace AirBridge.App;
 
-internal sealed partial class RuntimeLog : IDisposable
+internal sealed class RuntimeLog : IDisposable
 {
-    private const long DefaultMaximumBytes = 2 * 1024 * 1024;
-    private const int DefaultRetainedFiles = 4;
+    internal const long DefaultMaximumBytes = 2 * 1024 * 1024;
+    internal const int DefaultRetainedFiles = 4;
     private readonly object _gate = new();
     private readonly string _path;
     private readonly long _maximumBytes;
@@ -30,37 +29,27 @@ internal sealed partial class RuntimeLog : IDisposable
     internal void Write(string level, string area, string message, Exception? exception = null)
     {
         var detail = exception is null ? message : $"{message}{Environment.NewLine}{exception}";
-        var line = $"{DateTimeOffset.Now:O} [{Normalize(level)}] [{Normalize(area)}] {Redact(detail)}{Environment.NewLine}";
+        var line = $"{DateTimeOffset.Now:O} [{Normalize(level)}] [{Normalize(area)}] {AgentActivitySanitizer.RedactTransportIdentifiers(detail)}{Environment.NewLine}";
         lock (_gate)
         {
             if (_disposed) return;
-            RotateIfNeeded(Encoding.UTF8.GetByteCount(line));
+            RotateIfNeeded(_path, Encoding.UTF8.GetByteCount(line), _maximumBytes, _retainedFiles);
             File.AppendAllText(_path, line, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
     }
 
-    internal static string Redact(string value)
+    internal static void RotateIfNeeded(string path, int incomingBytes, long maximumBytes = DefaultMaximumBytes, int retainedFiles = DefaultRetainedFiles)
     {
-        if (string.IsNullOrEmpty(value)) return value;
-        var redacted = IpCandidateRegex().Replace(value, match =>
-            IPAddress.TryParse(match.Value.Trim('[', ']'), out _) ? "[network-address]" : match.Value);
-        redacted = MacAddressRegex().Replace(redacted, "[hardware-address]");
-        redacted = PipeNameRegex().Replace(redacted, "AirBridge.[pipe]");
-        return redacted;
-    }
-
-    private void RotateIfNeeded(int incomingBytes)
-    {
-        var length = File.Exists(_path) ? new FileInfo(_path).Length : 0;
-        if (length + incomingBytes <= _maximumBytes) return;
-        var oldest = $"{_path}.{_retainedFiles}";
+        var length = File.Exists(path) ? new FileInfo(path).Length : 0;
+        if (length + incomingBytes <= maximumBytes) return;
+        var oldest = $"{path}.{retainedFiles}";
         if (File.Exists(oldest)) File.Delete(oldest);
-        for (var index = _retainedFiles - 1; index >= 1; index--)
+        for (var index = retainedFiles - 1; index >= 1; index--)
         {
-            var source = $"{_path}.{index}";
-            if (File.Exists(source)) File.Move(source, $"{_path}.{index + 1}");
+            var source = $"{path}.{index}";
+            if (File.Exists(source)) File.Move(source, $"{path}.{index + 1}");
         }
-        if (File.Exists(_path)) File.Move(_path, $"{_path}.1");
+        if (File.Exists(path)) File.Move(path, $"{path}.1");
     }
 
     private static string Normalize(string value) => value.Replace('\r', ' ').Replace('\n', ' ').Trim();
@@ -69,21 +58,12 @@ internal sealed partial class RuntimeLog : IDisposable
     {
         lock (_gate) _disposed = true;
     }
-
-    [GeneratedRegex(@"(?<![\w:])(?:\[[0-9A-Fa-f:.%]+\]|(?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:])", RegexOptions.CultureInvariant)]
-    private static partial Regex IpCandidateRegex();
-
-    [GeneratedRegex(@"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])", RegexOptions.CultureInvariant)]
-    private static partial Regex MacAddressRegex();
-
-    [GeneratedRegex(@"airbridge(?:\.pcm\.\d+\.[0-9a-f]{16,}|-[0-9a-f]{16,})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex PipeNameRegex();
 }
 
 internal static class AppLog
 {
     private static RuntimeLog? _current;
-    internal static string DirectoryPath => System.IO.Path.Combine(AirBridge.Core.RuntimeProfile.DataDirectory, "logs");
+    internal static string DirectoryPath => System.IO.Path.Combine(RuntimeProfile.DataDirectory, "logs");
 
     internal static void Initialize()
     {

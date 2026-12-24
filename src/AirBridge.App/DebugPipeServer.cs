@@ -26,7 +26,7 @@ internal sealed class DebugEventStore
         lock (_gate)
         {
             _events.Enqueue(new(++_sequence, DateTimeOffset.UtcNow, kind,
-                AgentActivitySanitizer.Sanitize(RuntimeLog.Redact(message)), durationMs,
+                AgentActivitySanitizer.Sanitize(message), durationMs,
                 operationId is null ? null : AgentActivitySanitizer.Sanitize(operationId)));
             while (_events.Count > 250) _events.Dequeue();
         }
@@ -148,7 +148,7 @@ internal sealed class DebugPipeServer : IAsyncDisposable
             catch (DebugProtocolException ex)
             {
                 Events.Add("operation-failed", $"{method ?? "request"}: {ex.Code}", timer.ElapsedMilliseconds, requestId);
-                reply = Error(requestId, ex.Code, AgentActivitySanitizer.Sanitize(RuntimeLog.Redact(ex.Message)));
+                reply = Error(requestId, ex.Code, AgentActivitySanitizer.Sanitize(ex.Message));
             }
             catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
             {
