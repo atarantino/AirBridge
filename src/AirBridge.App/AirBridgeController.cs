@@ -385,7 +385,6 @@ public sealed class AirBridgeController : IAgentToolRuntime, IAsyncDisposable
     private async Task<AcousticDelayResult> MeasureAcousticDelayCoreAsync(string receiverId, CancellationToken cancellationToken)
     {
         ReceiverLeg leg;
-        ReceiverLeg[] allActiveLegs;
         Dictionary<string, int> originalVolumes;
         lock (_legsGate)
         {
@@ -393,8 +392,7 @@ public sealed class AirBridgeController : IAgentToolRuntime, IAsyncDisposable
             leg = _legs.TryGetValue(receiverId, out var value) ? value : throw new InvalidOperationException("The selected receiver is not streaming.");
             if (leg.State is not StreamState.Streaming and not StreamState.Degraded)
                 throw new InvalidOperationException("Wait for the selected receiver to reach Streaming before measuring delay.");
-            allActiveLegs = _legs.Values.ToArray();
-            originalVolumes = allActiveLegs.ToDictionary(item => item.Receiver.Id, item => item.Volume, StringComparer.Ordinal);
+            originalVolumes = _legs.Values.ToDictionary(item => item.Receiver.Id, item => item.Volume, StringComparer.Ordinal);
             _measurementInProgress = true;
         }
         try
@@ -467,7 +465,7 @@ public sealed class AirBridgeController : IAgentToolRuntime, IAsyncDisposable
             measurements = await ReceiverMeasurementSequence.RunAsync(
                 legs.Select(leg => leg.Receiver.Id).ToArray(),
                 originalVolumes,
-                async (receiverId, volume, token) => { await _raop.SetVolumeAsync(receiverId, volume, token).ConfigureAwait(false); },
+                (receiverId, volume, token) => _raop.SetVolumeAsync(receiverId, volume, token),
                 async (receiverId, token) =>
                 {
                     var target = targetLegs[receiverId];

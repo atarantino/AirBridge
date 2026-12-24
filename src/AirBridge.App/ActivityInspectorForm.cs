@@ -81,7 +81,7 @@ internal sealed class AgentActivityStore : IAgentActivitySink
         lock (_gate)
         {
             var tracked = _costLedger?.Snapshot();
-            return new(_sessionEstimatedCostUsd, _sessionPricedResponses,
+            return new(_sessionEstimatedCostUsd,
                 tracked?.EstimatedCostUsd ?? _sessionEstimatedCostUsd,
                 tracked?.PricedResponses ?? _sessionPricedResponses,
                 _costLedger is not null);
@@ -102,7 +102,6 @@ internal sealed class AgentActivityStore : IAgentActivitySink
 
 internal readonly record struct AgentCostSnapshot(
     decimal SessionEstimatedCostUsd,
-    long SessionPricedResponses,
     decimal TrackedEstimatedCostUsd,
     long TrackedPricedResponses,
     bool IsPersisted);

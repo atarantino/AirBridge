@@ -2,7 +2,6 @@ using System.Net.Http.Headers;
 using System.Diagnostics;
 using System.Text.Json;
 using AirBridge.Core;
-using NAudio.Utils;
 using NAudio.Wave;
 
 namespace AirBridge.App;
