@@ -81,7 +81,7 @@ internal sealed class AgentActivityStore : IAgentActivitySink
         lock (_gate)
         {
             var tracked = _costLedger?.Snapshot();
-            return new(_sessionEstimatedCostUsd, _sessionPricedResponses,
+            return new(_sessionEstimatedCostUsd,
                 tracked?.EstimatedCostUsd ?? _sessionEstimatedCostUsd,
                 tracked?.PricedResponses ?? _sessionPricedResponses,
                 _costLedger is not null);
@@ -102,15 +102,12 @@ internal sealed class AgentActivityStore : IAgentActivitySink
 
 internal readonly record struct AgentCostSnapshot(
     decimal SessionEstimatedCostUsd,
-    long SessionPricedResponses,
     decimal TrackedEstimatedCostUsd,
     long TrackedPricedResponses,
     bool IsPersisted);
 
 internal sealed class PersistentAgentActivityLog
 {
-    private const long MaximumBytes = 2 * 1024 * 1024;
-    private const int RetainedFiles = 4;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     private readonly object _gate = new();
     private readonly string _path;
@@ -138,23 +135,9 @@ internal sealed class PersistentAgentActivityLog
         var line = JsonSerializer.Serialize(payload, JsonOptions) + Environment.NewLine;
         lock (_gate)
         {
-            RotateIfNeeded(System.Text.Encoding.UTF8.GetByteCount(line));
+            RuntimeLog.RotateIfNeeded(_path, System.Text.Encoding.UTF8.GetByteCount(line));
             File.AppendAllText(_path, line, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
-    }
-
-    private void RotateIfNeeded(int incomingBytes)
-    {
-        var length = File.Exists(_path) ? new FileInfo(_path).Length : 0;
-        if (length + incomingBytes <= MaximumBytes) return;
-        var oldest = $"{_path}.{RetainedFiles}";
-        if (File.Exists(oldest)) File.Delete(oldest);
-        for (var index = RetainedFiles - 1; index >= 1; index--)
-        {
-            var source = $"{_path}.{index}";
-            if (File.Exists(source)) File.Move(source, $"{_path}.{index + 1}");
-        }
-        if (File.Exists(_path)) File.Move(_path, $"{_path}.1");
     }
 }
 

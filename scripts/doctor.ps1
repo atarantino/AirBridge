@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $run = New-AirBridgeRun 'doctor' $OutputDirectory
 Add-AirBridgeProvenance $run
-$sdk = Invoke-AirBridgeCheck $run 'dotnet-version' 'dotnet' @('--version') 15
+Invoke-AirBridgeCheck $run 'dotnet-version' 'dotnet' @('--version') 15 | Out-Null
 Invoke-AirBridgeCheck $run 'dotnet-sdks' 'dotnet' @('--list-sdks') 15 | Out-Null
 Test-AirBridgeNodeVersion $run | Out-Null
 $python = Join-Path $script:AirBridgeRoot '.venv\Scripts\python.exe'

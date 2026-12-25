@@ -107,7 +107,7 @@ internal static class Program
             };
             using var settings = new SettingsForm(previewSettings, ThemePalette.Current(theme), storedApiKeyConfigured: true,
                 apiKeyManagedByEnvironment: false, previewReceivers,
-                apiCosts: new(0.0174m, 3, 1.2847m, 142, true), microphones: [new(0, "Fixture microphone")]);
+                apiCosts: new(0.0174m, 1.2847m, 142, true), microphones: [new(0, "Fixture microphone")]);
             settings.Show();
             Application.DoEvents();
             if (args.Length >= 4 && int.TryParse(args[3], out var tabIndex) && settings.Controls.OfType<TabControl>().FirstOrDefault() is { } tabs)

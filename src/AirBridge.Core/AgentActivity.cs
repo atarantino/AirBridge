@@ -51,12 +51,18 @@ public static partial class AgentActivitySanitizer
         if (string.IsNullOrEmpty(value)) return string.Empty;
         var redacted = BearerTokenRegex().Replace(value, "$1[credential]");
         redacted = ApiKeyRegex().Replace(redacted, "[credential]");
-        redacted = IpCandidateRegex().Replace(redacted, match =>
-            IPAddress.TryParse(match.Value.Trim('[', ']'), out _) ? "[network-address]" : match.Value);
-        redacted = MacAddressRegex().Replace(redacted, "[hardware-address]");
-        redacted = PipeNameRegex().Replace(redacted, "AirBridge.[pipe]");
+        redacted = RedactTransportIdentifiers(redacted);
         redacted = WindowsPathRegex().Replace(redacted, "[local-path]");
         return redacted.Length <= MaximumDetailLength ? redacted : redacted[..MaximumDetailLength] + "\n…truncated";
+    }
+
+    public static string RedactTransportIdentifiers(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        var redacted = IpCandidateRegex().Replace(value, match =>
+            IPAddress.TryParse(match.Value.Trim('[', ']'), out _) ? "[network-address]" : match.Value);
+        redacted = MacAddressRegex().Replace(redacted, "[hardware-address]");
+        return PipeNameRegex().Replace(redacted, "AirBridge.[pipe]");
     }
 
     [GeneratedRegex("""(?i)("?authorization"?\s*[:=]\s*"?bearer\s+)[^\s",}]+""", RegexOptions.CultureInvariant)]

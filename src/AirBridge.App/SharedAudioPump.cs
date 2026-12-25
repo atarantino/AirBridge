@@ -35,7 +35,6 @@ public sealed class SharedAudioPump : IAsyncDisposable
         public BoundedPcmBuffer Buffer { get; } = buffer;
         public IAudioPipeEndpoint Endpoint { get; } = endpoint;
         public bool Ready { get; set; }
-        public bool ParticipatesInGate { get; set; }
         public bool Live { get; set; }
         public int ConfiguredAlignmentTrimMs { get; set; }
         public int AppliedAlignmentTrimMs { get; set; }
@@ -136,7 +135,6 @@ public sealed class SharedAudioPump : IAsyncDisposable
             {
                 leg.Ready = false;
                 leg.Live = false;
-                leg.ParticipatesInGate = _gateReceiverIds.Contains(leg.ReceiverId);
                 leg.PendingInsertBytes = 0;
                 leg.PendingDropBytes = 0;
                 leg.CorrectionDebtBytes = 0;

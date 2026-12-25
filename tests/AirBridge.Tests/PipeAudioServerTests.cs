@@ -11,9 +11,7 @@ public sealed class PipeAudioServerTests
     {
         await using var server = new PipeAudioServer();
         server.Start();
-        await using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.In, PipeOptions.Asynchronous);
-        await client.ConnectAsync(2000);
-        Assert.True(SpinWait.SpinUntil(() => server.IsConnected, TimeSpan.FromSeconds(2)));
+        await using var client = await ConnectAsync(server);
         var block = new byte[SharedAudioPump.BlockBytes];
         var stopwatch = Stopwatch.StartNew();
         var accepted = true;
@@ -52,9 +50,7 @@ public sealed class PipeAudioServerTests
     {
         await using var server = new PipeAudioServer();
         server.Start();
-        await using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.In, PipeOptions.Asynchronous);
-        await client.ConnectAsync(2000);
-        Assert.True(SpinWait.SpinUntil(() => server.IsConnected, TimeSpan.FromSeconds(2)));
+        await using var client = await ConnectAsync(server);
         var silence = new byte[SharedAudioPump.BlockBytes];
 
         var observedDrop = false;

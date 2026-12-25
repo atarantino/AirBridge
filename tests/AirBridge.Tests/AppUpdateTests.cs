@@ -124,23 +124,17 @@ public sealed class AppUpdateTests
     [Fact]
     public void LegacyAndFuturePreferencesSurviveSavingUpdatePreference()
     {
-        var directory = Directory.CreateTempSubdirectory("airbridge-update-settings-");
-        try
-        {
-            var path = Path.Combine(directory.FullName, "settings.json");
-            File.WriteAllText(path, """{"themeMode":"dark","selectedReceiverIds":["desk"],"receiverVolumes":{"desk":42},"futurePreference":{"enabled":true}}""");
-            var store = new SettingsStore(path);
-            Assert.True(store.Load().AutomaticallyCheckForUpdates);
-            store.Save(store.Load() with { AutomaticallyCheckForUpdates = false });
-            var settings = new SettingsStore(path).Load();
-            Assert.False(settings.AutomaticallyCheckForUpdates);
-            Assert.Equal("dark", settings.ThemeMode);
-            Assert.Equal("desk", Assert.Single(settings.SelectedReceiverIds));
-            Assert.Equal(42, settings.ReceiverVolumes["desk"]);
-            Assert.True(settings.AdditionalSettings!["futurePreference"].GetProperty("enabled").GetBoolean());
-            Assert.Equal("AirBridge/OpenAI API Key", RuntimeProfile.ResolveCredentialTarget(null));
-        }
-        finally { directory.Delete(true); }
+        using var file = new TempSettingsFile("""{"themeMode":"dark","selectedReceiverIds":["desk"],"receiverVolumes":{"desk":42},"futurePreference":{"enabled":true}}""");
+        var store = new SettingsStore(file.FilePath);
+        Assert.True(store.Load().AutomaticallyCheckForUpdates);
+        store.Save(store.Load() with { AutomaticallyCheckForUpdates = false });
+        var settings = new SettingsStore(file.FilePath).Load();
+        Assert.False(settings.AutomaticallyCheckForUpdates);
+        Assert.Equal("dark", settings.ThemeMode);
+        Assert.Equal("desk", Assert.Single(settings.SelectedReceiverIds));
+        Assert.Equal(42, settings.ReceiverVolumes["desk"]);
+        Assert.True(settings.AdditionalSettings!["futurePreference"].GetProperty("enabled").GetBoolean());
+        Assert.Equal("AirBridge/OpenAI API Key", RuntimeProfile.ResolveCredentialTarget(null));
     }
 
     private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
