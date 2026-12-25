@@ -54,4 +54,20 @@ try {
 }
 finally { foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process') } }
 Invoke-AirBridgeCheck $run 'explicit-opt-in' $python @('-c', 'import os; assert os.getenv("AIRBRIDGE_MODEL_EVALS") == "1"; print("explicit override works")') 15 -Environment @{ AIRBRIDGE_MODEL_EVALS = '1' } | Out-Null
+$batchSpecs = @(
+    @{ name = 'batch-order-1'; filePath = $python; arguments = @('-c', 'import time; time.sleep(0.2); print("one")'); timeoutSeconds = 15 },
+    @{ name = 'batch-order-2'; filePath = $python; arguments = @('-c', 'print("two")'); timeoutSeconds = 15 },
+    @{ name = 'batch-timeout'; filePath = $python; arguments = @('-c', 'import time; time.sleep(10)'); timeoutSeconds = 1 }
+)
+$batchResults = Invoke-AirBridgeCheckBatch $run $batchSpecs -MaxParallel 3 -Quiet
+if ($batchResults.Count -eq 3 -and $batchResults[0].name -eq 'batch-order-1' -and $batchResults[1].name -eq 'batch-order-2' -and $batchResults[2].name -eq 'batch-timeout' -and $batchResults[0].status -eq 'passed' -and $batchResults[1].status -eq 'passed' -and $batchResults[2].timedOut -and $batchResults[2].durationMs -lt 8000) {
+    $batchResults[2].status = 'passed'
+    $batchResults[2].error = $null
+    $batchResults[2].expectedTimeout = $true
+}
+else {
+    $batchResults[2].status = 'failed'
+    $batchResults[2].error = 'Batch execution did not preserve ordering or bounded timeout cleanup.'
+}
+Write-Host "batch-parallel-checks: $($batchResults[0].status), $($batchResults[1].status), $($batchResults[2].status)"
 if (-not (Complete-AirBridgeRun $run)) { exit 1 }

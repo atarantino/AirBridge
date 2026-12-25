@@ -16,23 +16,23 @@ Tests span C# (`tests`), Python (`src/AirBridge.RaopHost/test_*.py`), and browse
 
 ## Fast inner loop
 
-`verify.ps1` takes about 40 s (about 1 min with `-Snapshots`; fixture QA and snapshots are the slow parts). While iterating, run the suite you touched, then finish with `verify.ps1`. Times are warm runs on a dev machine.
+`verify.ps1` builds once, runs independent fixture QA scenarios in parallel, and takes about 31 s (about 37 s with `-Snapshots`). While iterating, run the suite you touched, then finish with `verify.ps1`. Times are warm runs on a dev machine.
 
 ```powershell
-dotnet build AirBridge.sln -c Release                                                    # ~10 s
-dotnet test tests\AirBridge.Tests -c Release --no-build --filter 'Category!=Hardware'     # ~5 s
+dotnet build AirBridge.sln -c Release                                                    # ~8–11 s
+dotnet test tests\AirBridge.Tests -c Release --no-build --filter 'Category!=Hardware'     # ~4 s (includes loopback C#→Python host pipeline)
 dotnet test tests\AirBridge.Tests -c Release --no-build --filter 'FullyQualifiedName~PcmNormalizer'
-dotnet test tests\AirBridge.Evals -c Release --no-build                                  # ~2 s, offline policy evals
-.\.venv\Scripts\python.exe -m unittest discover -s src\AirBridge.RaopHost -p 'test_*.py'  # ~4 s
+dotnet test tests\AirBridge.Evals -c Release --no-build                                  # ~1.5 s, offline policy evals
+.\.venv\Scripts\python.exe -m unittest discover -s src\AirBridge.RaopHost -p 'test_*.py'  # ~2 s
 .\.venv\Scripts\python.exe -m unittest discover -s src\AirBridge.RaopHost -p 'test_host.py' -k volume   # -k is a case-sensitive substring
 node --test tests\browser-extension.test.js tests\firefox-extension.test.js               # <1 s
-.\scripts\fixture-qa.ps1                                                                 # ~20 s, process + UI actions
-.\scripts\snapshots.ps1                                                                  # ~17 s, then inspect PNGs
+.\scripts\fixture-qa.ps1 -NoBuild                                                        # ~13 s, 5 scenarios in parallel (-Serial for sequential)
+.\scripts\snapshots.ps1 -NoBuild -Surface flyout -Theme Dark                             # ~2 s, targeted visual check (omit -Surface/-Theme for full matrix ~7 s)
 ```
 
 `dotnet test AirBridge.sln` already includes `AirBridge.Evals`. Do not run `tests\AirBridge.ModelEvals`.
 
-For a UI change, prefer the deterministic renderers over a live window. For example, `dotnet run --project src\AirBridge.App -c Release -- --snapshot <png> Dark` renders the dashboard. Run `AirBridge.App.exe --help` for the flyout, settings, HUD and activity variants. Each writes a PNG plus a `.layout.json` sidecar. `-- --preview` opens an interactive dashboard window with fixture data and has to be closed by hand.
+For a UI change, prefer `.\scripts\snapshots.ps1 -Surface <flyout|dashboard|settings|activity|hud> -Theme <Dark|Light>` or `dotnet run --project src\AirBridge.App -c Release -- --snapshot <png> Dark` over a live window. Avoid calling `AirBridge.App.exe` directly from PowerShell without piping or `Start-Process -Wait`: because `AirBridge.App` is a `WinExe`, PowerShell returns immediately while the snapshot is still rendering and suppresses `--help` stdout unless piped (`AirBridge.App.exe --help | Out-Host` or `dotnet run --project src\AirBridge.App -c Release --no-build -- --help`). `--snapshot` (dashboard) and `--snapshot-flyout` write both a PNG and a `.layout.json` sidecar; `--snapshot-settings`, `--snapshot-hud`, and `--snapshot-activity` write PNGs only. `-- --preview` opens an interactive dashboard window with fixture data and has to be closed by hand.
 
 ## Where to look when something fails
 
@@ -49,4 +49,4 @@ For a UI change, prefer the deterministic renderers over a live window. For exam
 
 ## What cannot be verified offline
 
-No local fake RAOP receiver exists. Fixture mode replaces both WASAPI capture and the Python/pyatv transport inside the app, so offline checks never exercise the Python host → RTSP/RAOP wire path beyond `--ping`. Audible output, real receivers (HomePod, Apple TV pairing, Mac receivers), toolbar invocation and `activeTab` grants in a live Chromium session, Firefox runtime behavior, tray/hotkey/screen-reader behavior, and installer lifecycle all need hardware, a desktop session, or a disposable VM. Report them as skipped. Never imply they passed.
+`LoopbackRaopPipelineTests` exercises C# `AirBridgeController` → `SharedAudioPump` → Windows named pipe → real Python `host.py` → `LivePcmSource` → uncompressed ALAC + ChaCha20-Poly1305 over `127.0.0.1` loopback UDP, and fixture mode exercises controller/UI state transitions without hardware. However, no local fake RTSP/HAP AirPlay receiver server exists, so offline checks still never exercise real mDNS discovery, HAP/RTSP negotiation, or physical speaker playback. Audible output, real receivers (HomePod, Apple TV pairing, Mac receivers), toolbar invocation and `activeTab` grants in a live Chromium session, Firefox runtime behavior, tray/hotkey/screen-reader behavior, and installer lifecycle all need hardware, a desktop session, or a disposable VM. Report them as skipped. Never imply they passed.

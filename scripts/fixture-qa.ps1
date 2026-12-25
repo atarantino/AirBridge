@@ -3,11 +3,14 @@ param(
     [ValidateSet('healthy', 'no-receivers', 'partial-failure', 'pairing', 'reconnect')]
     [string[]] $Scenario = @('healthy', 'no-receivers', 'partial-failure', 'pairing', 'reconnect'),
     [string] $OutputDirectory,
-    [switch] $NoBuild
+    [switch] $NoBuild,
+    [switch] $Serial,
+    [string] $ResultFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$repository = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'common.ps1')
+$repository = $script:AirBridgeRoot
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $repository ('artifacts\verification\fixture-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }
@@ -19,6 +22,79 @@ if (-not $NoBuild) {
 }
 $executable = Join-Path $repository "src\AirBridge.App\bin\$Configuration\net9.0-windows10.0.19041.0\AirBridge.App.exe"
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw "App executable not found: $executable" }
+
+if (@($Scenario).Count -gt 1 -and -not $Serial) {
+    $shell = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path -LiteralPath $shell)) { $shell = Join-Path $PSHOME 'pwsh.exe' }
+    $workers = New-Object Collections.ArrayList
+    $failed = $false
+    $mergedResults = [System.Collections.Generic.List[object]]::new()
+    try {
+        foreach ($case in $Scenario) {
+            $workerResultFile = Join-Path $OutputDirectory ('.worker-' + $case + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+            $workerArgs = @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath,
+                '-Configuration', $Configuration,
+                '-Scenario', $case,
+                '-OutputDirectory', $OutputDirectory,
+                '-NoBuild',
+                '-Serial',
+                '-ResultFile', $workerResultFile
+            )
+            $workerProcess = New-AirBridgeProcess -FilePath $shell -Arguments $workerArgs -WorkingDirectory $repository
+            $stdoutTask = $workerProcess.StandardOutput.ReadToEndAsync()
+            $stderrTask = $workerProcess.StandardError.ReadToEndAsync()
+            $workerProcess.StandardInput.BaseStream.Close()
+            $workers.Add([pscustomobject]@{
+                scenario = $case; resultFile = $workerResultFile; process = $workerProcess;
+                stdoutTask = $stdoutTask; stderrTask = $stderrTask; watch = [Diagnostics.Stopwatch]::StartNew()
+            }) | Out-Null
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(95)
+        while (@($workers | Where-Object { -not $_.process.HasExited }).Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 50
+        }
+        foreach ($worker in $workers) {
+            $timedOut = -not $worker.process.HasExited
+            if ($timedOut) {
+                $failed = $true
+                Stop-AirBridgeOwnedProcess $worker.process
+            }
+            else {
+                $worker.process.WaitForExit()
+            }
+            $worker.watch.Stop()
+            $stdout = $worker.stdoutTask.GetAwaiter().GetResult()
+            $stderr = $worker.stderrTask.GetAwaiter().GetResult()
+            if (-not [string]::IsNullOrWhiteSpace($stdout)) { Write-Host $stdout.TrimEnd() }
+            if (-not [string]::IsNullOrWhiteSpace($stderr)) { Write-Warning $stderr.TrimEnd() }
+            if ($timedOut) {
+                $mergedResults.Add([pscustomobject]@{ scenario = $worker.scenario; passed = $false; error = 'Fixture scenario worker exceeded 95 second deadline.'; durationMs = $worker.watch.ElapsedMilliseconds; evidence = $OutputDirectory })
+            }
+            elseif (Test-Path -LiteralPath $worker.resultFile -PathType Leaf) {
+                $parsed = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($worker.resultFile))
+                foreach ($item in @($parsed)) { $mergedResults.Add($item) }
+                Remove-Item -LiteralPath $worker.resultFile -Force -ErrorAction SilentlyContinue
+                if ($worker.process.ExitCode -ne 0) { $failed = $true }
+            }
+            else {
+                $failed = $true
+                $mergedResults.Add([pscustomobject]@{ scenario = $worker.scenario; passed = $false; error = "Fixture worker exited with $($worker.process.ExitCode) without writing results."; durationMs = $worker.watch.ElapsedMilliseconds; evidence = $OutputDirectory })
+            }
+        }
+    }
+    finally {
+        foreach ($worker in $workers) {
+            try { if (-not $worker.process.HasExited) { Stop-AirBridgeOwnedProcess $worker.process } } catch { }
+            try { $worker.process.Dispose() } catch { }
+            if (Test-Path -LiteralPath $worker.resultFile -PathType Leaf) { Remove-Item -LiteralPath $worker.resultFile -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    $mergedResults | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'results.json') -Encoding UTF8
+    if ($failed) { throw "One or more fixture QA scenarios failed. Evidence: $OutputDirectory" }
+    Write-Host "Fixture QA passed. Evidence: $OutputDirectory"
+    exit 0
+}
 
 function Invoke-Debug {
     param([string] $Method, [hashtable] $Values = @{}, [switch] $AllowError)
@@ -52,7 +128,7 @@ foreach ($case in $Scenario) {
             if ($process.HasExited) { throw "Fixture exited before ready with code $($process.ExitCode)." }
             try { $state = & (Join-Path $PSScriptRoot 'debug.ps1') -PipeName $script:currentPipe -Method state -TimeoutMs 1000 }
             catch { Start-Sleep -Milliseconds 100 }
-            if ($state.result.ready) { break }
+            if ($null -ne $state -and $state.result.ready) { break }
         } while ([DateTime]::UtcNow -lt $deadline)
         Assert-Condition ($null -ne $state -and $state.result.ready) 'Fixture did not become ready within 20 seconds.'
         Assert-Condition ($state.result.mode -eq 'fixture') 'QA accidentally launched a non-fixture session.'
@@ -174,6 +250,7 @@ foreach ($case in $Scenario) {
         if ($null -ne $process) { $process.Dispose() }
     }
 }
-$results | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'results.json') -Encoding UTF8
+$resultsPath = if ([string]::IsNullOrWhiteSpace($ResultFile)) { Join-Path $OutputDirectory 'results.json' } else { $ResultFile }
+$results | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $resultsPath -Encoding UTF8
 if ($failed) { throw "One or more fixture QA scenarios failed. Evidence: $OutputDirectory" }
-Write-Host "Fixture QA passed. Evidence: $OutputDirectory"
+if ([string]::IsNullOrWhiteSpace($ResultFile)) { Write-Host "Fixture QA passed. Evidence: $OutputDirectory" }
