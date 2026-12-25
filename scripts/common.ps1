@@ -132,6 +132,113 @@ function Invoke-AirBridgeCheck($Run, [string]$Name, [string]$FilePath, [string[]
     return $check
 }
 
+function Invoke-AirBridgeCheckBatch($Run, [object[]]$Specs, [int]$MaxParallel = 4, [switch]$Quiet) {
+    if ($null -eq $Specs -or $Specs.Count -eq 0) { return @() }
+    if ($MaxParallel -lt 1) { $MaxParallel = 1 }
+    $results = New-Object object[] $Specs.Count
+    $active = New-Object Collections.ArrayList
+    $nextIndex = 0
+    try {
+        while ($nextIndex -lt $Specs.Count -or $active.Count -gt 0) {
+            while ($nextIndex -lt $Specs.Count -and $active.Count -lt $MaxParallel) {
+                $index = $nextIndex++
+                $spec = $Specs[$index]
+                $name = [string]$spec.name
+                $filePath = [string]$spec.filePath
+                $arguments = if ($spec.ContainsKey('arguments') -and $null -ne $spec.arguments) { [string[]]$spec.arguments } else { @() }
+                $timeoutSeconds = if ($spec.ContainsKey('timeoutSeconds') -and $spec.timeoutSeconds) { [int]$spec.timeoutSeconds } else { 180 }
+                $workingDirectory = if ($spec.ContainsKey('workingDirectory') -and $spec.workingDirectory) { [string]$spec.workingDirectory } else { $script:AirBridgeRoot }
+                $environment = if ($spec.ContainsKey('environment') -and $null -ne $spec.environment) { $spec.environment } else { @{} }
+                $stdoutPath = Join-Path $Run.outputDirectory ($name + '.stdout.log')
+                $stderrPath = Join-Path $Run.outputDirectory ($name + '.stderr.log')
+                $check = [ordered]@{ name = $name; status = 'failed'; executable = $filePath; arguments = $arguments; exitCode = $null; timedOut = $false; durationMs = 0; stdout = $stdoutPath; stderr = $stderrPath; error = $null }
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                $process = $null
+                try {
+                    $childEnvironment = @{ AIRBRIDGE_DATA_DIR = $Run.profile; AIRBRIDGE_RUN_ID = $Run.runId; AIRBRIDGE_BUILD_COMMIT = $Run.commit }
+                    foreach ($key in $environment.Keys) { $childEnvironment[$key] = $environment[$key] }
+                    $process = New-AirBridgeProcess -FilePath $filePath -Arguments $arguments -WorkingDirectory $workingDirectory -Environment $childEnvironment
+                    $check.executable = $process.StartInfo.FileName
+                    $outTask = $process.StandardOutput.ReadToEndAsync()
+                    $errTask = $process.StandardError.ReadToEndAsync()
+                    $inputStream = $process.StandardInput.BaseStream
+                    if ($spec.ContainsKey('standardInput') -and $spec.standardInput) {
+                        $inputBytes = [Text.UTF8Encoding]::new($false).GetBytes(([string]$spec.standardInput) + "`n")
+                        $inputStream.Write($inputBytes, 0, $inputBytes.Length)
+                        $inputStream.Flush()
+                    }
+                    $inputStream.Close()
+                    $active.Add([pscustomobject]@{
+                        index = $index; spec = $spec; check = $check; process = $process;
+                        outTask = $outTask; errTask = $errTask; watch = $watch;
+                        timeoutSeconds = $timeoutSeconds; deadlineMs = $timeoutSeconds * 1000
+                    }) | Out-Null
+                }
+                catch {
+                    $check.error = $_.Exception.Message
+                    if ($process) {
+                        if (-not $process.HasExited) { Stop-AirBridgeOwnedProcess $process }
+                        $process.Dispose()
+                    }
+                    $watch.Stop()
+                    $check.durationMs = $watch.ElapsedMilliseconds
+                    $results[$index] = $check
+                }
+            }
+            $completedAny = $false
+            for ($slotIndex = $active.Count - 1; $slotIndex -ge 0; $slotIndex--) {
+                $slot = $active[$slotIndex]
+                $timedOut = -not $slot.process.HasExited -and $slot.watch.ElapsedMilliseconds -ge $slot.deadlineMs
+                if (-not $slot.process.HasExited -and -not $timedOut) { continue }
+                $completedAny = $true
+                try {
+                    if ($timedOut) {
+                        $slot.check.timedOut = $true
+                        $slot.check.error = "Exceeded deadline of $($slot.timeoutSeconds) seconds."
+                        Stop-AirBridgeOwnedProcess $slot.process
+                    }
+                    else {
+                        $slot.process.WaitForExit()
+                    }
+                    $slot.check.exitCode = $slot.process.ExitCode
+                    [IO.File]::WriteAllText($slot.check.stdout, $slot.outTask.GetAwaiter().GetResult())
+                    [IO.File]::WriteAllText($slot.check.stderr, $slot.errTask.GetAwaiter().GetResult())
+                    if (-not $slot.check.timedOut -and $slot.check.exitCode -eq 0) { $slot.check.status = 'passed' }
+                    elseif (-not $slot.check.error) { $slot.check.error = "Native command exited with $($slot.check.exitCode)." }
+                    if ($slot.spec.ContainsKey('postCheck') -and $null -ne $slot.spec.postCheck) {
+                        & $slot.spec.postCheck $slot.check
+                    }
+                }
+                catch {
+                    $slot.check.status = 'failed'
+                    $slot.check.error = $_.Exception.Message
+                    if (-not $slot.process.HasExited) { Stop-AirBridgeOwnedProcess $slot.process }
+                }
+                finally {
+                    $slot.process.Dispose()
+                    $slot.watch.Stop()
+                    $slot.check.durationMs = $slot.watch.ElapsedMilliseconds
+                    $results[$slot.index] = $slot.check
+                    $active.RemoveAt($slotIndex)
+                }
+            }
+            if (-not $completedAny -and $active.Count -gt 0) { Start-Sleep -Milliseconds 25 }
+        }
+    }
+    finally {
+        foreach ($slot in @($active)) {
+            try { if (-not $slot.process.HasExited) { Stop-AirBridgeOwnedProcess $slot.process } } catch { }
+            try { $slot.process.Dispose() } catch { }
+        }
+    }
+    foreach ($check in $results) {
+        if ($null -eq $check) { continue }
+        $Run.checks.Add($check) | Out-Null
+        if (-not $Quiet) { Write-Host ("{0}: {1} ({2} ms)" -f $check.name, $check.status, $check.durationMs) }
+    }
+    return $results
+}
+
 function Add-AirBridgeSkippedCheck($Run, [string]$Name, [string]$Reason) {
     $Run.checks.Add([ordered]@{ name = $Name; status = 'skipped'; reason = $Reason }) | Out-Null
 }

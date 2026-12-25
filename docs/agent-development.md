@@ -72,6 +72,7 @@ Shutdown using the manifest's command. The launcher kills only its own process t
 .\scripts\verify.ps1
 .\scripts\verify.ps1 -Snapshots
 .\scripts\snapshots.ps1
+.\scripts\snapshots.ps1 -Surface flyout -Theme Dark -NoBuild
 .\scripts\test-tooling.ps1
 # Optional actual Chromium extension QA; install its browser once:
 .\scripts\bootstrap.ps1 -BrowserQA
@@ -80,7 +81,7 @@ Shutdown using the manifest's command. The launcher kills only its own process t
 .\scripts\verify.ps1 -NativeUI
 ```
 
-Default verification runs C# component tests, deterministic assistant evals, Python tests, Node extension tests, source Python host ping, the managed C#→Python ping, script quoting/deadline regressions, and fixture process QA. Hardware categories and paid model evals are excluded even if inherited environment variables are set. Native commands have explicit deadlines and preserve their exit codes and logs.
+Default verification enforces the checkout-local Python 3.12 interpreter and `.node-version` major match, builds `AirBridge.sln` and `tools/AirBridge.Diagnostics` once, and reuses those outputs across C# component tests (including the cross-process C# → named pipe → Python `host.py` → loopback ALAC/UDP pipeline test), deterministic assistant evals, Python tests, Node extension tests, source Python host ping, the managed C#→Python ping, script quoting/deadline/batch regressions, and parallelized fixture process QA (`fixture-qa.ps1 -Serial` forces sequential scenarios). Hardware categories and paid model evals are excluded even if inherited environment variables are set. Native commands have explicit deadlines and preserve their exit codes and logs.
 
 `-BrowserQA` runs the actual unpacked Chromium extension against local generated video fixtures using the pinned Playwright dependency and a fresh browser profile. It checks popup controls, real extension storage, decoded delayed pixels, pause/resume, dynamic video replacement, cleanup, and the four-second delay cap. A QA-only initializer in the copied extension selects the actual fixture video tab for the popup's active-tab query; direct popup navigation does not receive Chrome's user-granted `activeTab` permission. Production popup, storage, content-script, media and canvas APIs remain real. Toolbar invocation and the native `activeTab` grant are unverified, as is Firefox runtime interaction; the attached coverage JSON records these gaps. Its JSON report, screenshots and Playwright traces join the verification run directory. This opt-in is separate from the fast Node core/manifest tests. CI runs Chromium QA in a disposable Linux job and retains its evidence.
 
