@@ -74,7 +74,7 @@ try {
         $build = Invoke-AirBridgeCheck $run 'build' 'dotnet' @('build', (Join-Path $script:AirBridgeRoot 'src\AirBridge.App\AirBridge.App.csproj'), '-c', $Configuration) 180
         if ($build.status -ne 'passed') { throw 'App build failed.' }
     }
-    $executable = Join-Path $script:AirBridgeRoot "src\AirBridge.App\bin\$Configuration\net9.0-windows10.0.19041.0\AirBridge.App.exe"
+    $executable = Join-Path $script:AirBridgeRoot "src\AirBridge.App\bin\$Configuration\net9.0-windows\AirBridge.App.exe"
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'The requested app build does not exist.' }
     $process = New-AirBridgeProcess -FilePath $executable -Arguments @('--fixture', 'healthy', '--data-dir', $run.profile, '--debug-pipe', $pipeName, '--session-file', $sessionPath) -Environment @{ AIRBRIDGE_BUILD_COMMIT = $run.commit; AIRBRIDGE_RUN_ID = $run.runId }
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()

@@ -42,7 +42,7 @@ try {
         if ($resolvedPublish -ne [IO.Path]::GetFullPath((Join-Path $script:AirBridgeRoot 'artifacts\publish'))) { throw "Refusing to clean unexpected directory: $resolvedPublish" }
         Remove-Item -LiteralPath $resolvedPublish -Recurse -Force
     }
-    Invoke-PackageCheck 'dotnet-publish' 'dotnet' @('publish', (Join-Path $script:AirBridgeRoot 'src\AirBridge.App\AirBridge.App.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-p:PublishSingleFile=true', '-o', $publish)
+    Invoke-PackageCheck 'dotnet-publish' 'dotnet' @('publish', (Join-Path $script:AirBridgeRoot 'src\AirBridge.App\AirBridge.App.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-p:PublishSingleFile=true', '-p:PublishReadyToRun=true', '-o', $publish)
     $appVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $publish 'AirBridge.App.exe')).ProductVersion.Split('+')[0]
     if ($appVersion -ne $productVersion) { throw "Published app version $appVersion differs from planned version $productVersion." }
     $run.checks.Add([ordered]@{ name = 'packaged-app-version'; status = 'passed'; productVersion = $appVersion }) | Out-Null

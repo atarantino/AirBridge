@@ -20,7 +20,7 @@ if (-not $NoBuild) {
     $build = Invoke-AirBridgeCheck $run 'build' 'dotnet' @('build', (Join-Path $script:AirBridgeRoot 'src\AirBridge.App\AirBridge.App.csproj'), '-c', $Configuration) 180
     if ($build.status -ne 'passed') { Complete-AirBridgeRun $run | Out-Null; exit 1 }
 }
-$executable = Join-Path $script:AirBridgeRoot ("src\AirBridge.App\bin\$Configuration\net9.0-windows10.0.19041.0\AirBridge.App.exe")
+$executable = Join-Path $script:AirBridgeRoot ("src\AirBridge.App\bin\$Configuration\net9.0-windows\AirBridge.App.exe")
 if (-not (Test-Path -LiteralPath $executable)) { throw "App executable missing: $executable. Run without -NoBuild." }
 $pipe = 'AirBridge.Debug.' + [Guid]::NewGuid().ToString('N')
 $sessionFile = Join-Path $run.outputDirectory 'app-session.json'
