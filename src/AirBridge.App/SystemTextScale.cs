@@ -1,5 +1,4 @@
 using Microsoft.Win32;
-using Windows.UI.ViewManagement;
 
 namespace AirBridge.App;
 
@@ -48,14 +47,9 @@ internal static class SystemTextScale
     {
         var preview = Environment.GetEnvironmentVariable(PreviewOverride);
         if (!string.IsNullOrWhiteSpace(preview)) return Normalize(preview);
-        try
-        {
-            return Math.Clamp((float)new UISettings().TextScaleFactor, 1f, 2.25f);
-        }
-        catch (Exception)
-        {
-            // The documented WinRT API can fail to activate in restricted sessions.
-        }
+        // Accessibility > Text size stores its value here; UISettings.TextScaleFactor
+        // reads the same value. Activating that WinRT class instead loaded the
+        // Windows SDK projection on the UI thread at startup (~25 ms, ~9 MB).
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(AccessibilityKey);
