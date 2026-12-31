@@ -46,7 +46,7 @@ try {
     }
     else {
         $diagnosticsProject = Join-Path $script:AirBridgeRoot 'tools\AirBridge.Diagnostics\AirBridge.Diagnostics.csproj'
-        $diagnostics = Join-Path $script:AirBridgeRoot "tools\AirBridge.Diagnostics\bin\$Configuration\net9.0-windows10.0.19041.0\AirBridge.Diagnostics.dll"
+        $diagnostics = Join-Path $script:AirBridgeRoot "tools\AirBridge.Diagnostics\bin\$Configuration\net9.0-windows\AirBridge.Diagnostics.dll"
         $ready = $true
         if (-not $NoBuild) {
             $build = Invoke-AirBridgeCheck $run 'diagnostics-build' 'dotnet' @('build', $diagnosticsProject, '-c', $Configuration, '--nologo') 180

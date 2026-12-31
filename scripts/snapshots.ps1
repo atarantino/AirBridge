@@ -16,7 +16,7 @@ if (-not $NoBuild) {
     $build = Invoke-AirBridgeCheck $run 'build' 'dotnet' @('build', (Join-Path $script:AirBridgeRoot 'src\AirBridge.App\AirBridge.App.csproj'), '-c', $Configuration, '--nologo') 180
     if ($build.status -ne 'passed') { Complete-AirBridgeRun $run | Out-Null; exit 1 }
 }
-$app = Join-Path $script:AirBridgeRoot ("src\AirBridge.App\bin\$Configuration\net9.0-windows10.0.19041.0\AirBridge.App.exe")
+$app = Join-Path $script:AirBridgeRoot ("src\AirBridge.App\bin\$Configuration\net9.0-windows\AirBridge.App.exe")
 if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "App executable not found: $app. Run without -NoBuild." }
 $images = Join-Path $run.outputDirectory 'images'
 New-Item -ItemType Directory -Path $images -Force | Out-Null

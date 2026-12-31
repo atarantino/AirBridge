@@ -20,7 +20,7 @@ if (-not $NoBuild) {
     & dotnet build (Join-Path $repository 'src\AirBridge.App\AirBridge.App.csproj') -c $Configuration --nologo
     if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
 }
-$executable = Join-Path $repository "src\AirBridge.App\bin\$Configuration\net9.0-windows10.0.19041.0\AirBridge.App.exe"
+$executable = Join-Path $repository "src\AirBridge.App\bin\$Configuration\net9.0-windows\AirBridge.App.exe"
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw "App executable not found: $executable" }
 
 if (@($Scenario).Count -gt 1 -and -not $Serial) {
